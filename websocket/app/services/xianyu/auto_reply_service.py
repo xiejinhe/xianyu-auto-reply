@@ -44,6 +44,7 @@ from common.utils.default_reply_location import validate_external_contact_fields
 
 from app.services.xianyu.resource_manager import pause_manager
 from app.services.xianyu.auto_reply_log_service import AutoReplyLogService
+from app.services.xianyu.ticket_price_bridge import ask_ticket
 
 
 class AutoReplyService:
@@ -600,8 +601,69 @@ class AutoReplyService:
         
         return False
     
+    async def _try_ticket_bridge_dry_run(
+        self, message: str, item_id: Optional[str], log_payload: Dict[str, Any]
+    ) -> None:
+        """票务问价桥（练习模式）：问票务系统拿报价，只写日志、不真发。
+
+        独立方法，异常全吞掉，绝不影响原有自动回复/暂停逻辑。
+        DRY_RUN=false 时这里也只记日志——真发逻辑尚未启用，避免误发给真实客户。
+        """
+        try:
+            from app.core.config import get_settings as _get_ws_settings
+            cfg = _get_ws_settings()
+            if not cfg.ticket_bridge_enabled:
+                return
+
+            item_hint = ""
+            if item_id:
+                try:
+                    async with async_session_maker() as s:
+                        acct = await self._get_account(s)
+                        if acct:
+                            it = (
+                                await s.execute(
+                                    select(XYCatalogItem).where(
+                                        XYCatalogItem.account_pk == acct.id,
+                                        XYCatalogItem.item_id == item_id,
+                                    )
+                                )
+                            ).scalars().first()
+                            if it:
+                                item_hint = it.title or ""
+                except Exception:
+                    pass
+
+            ticket = await ask_ticket(message, quote_hint=item_hint)
+            if not ticket:
+                return
+            answer = str(ticket.get("answer") or ticket.get("reply") or "").strip()
+            if not answer:
+                return
+
+            logger.info(
+                f"【{self.cookie_id}】[票务桥-练习] 问价“{message}” -> 拟回复“{answer}” "
+                f"(模板={ticket.get('matched_template')}, level={ticket.get('level')}, "
+                f"model={ticket.get('model')}, 未发送)"
+            )
+            log_payload.setdefault("context_snapshot", {})["ticket_bridge"] = {
+                "question": message,
+                "item_hint": item_hint,
+                "matched_template": ticket.get("matched_template"),
+                "answer": answer,
+                "level": ticket.get("level"),
+                "model": ticket.get("model"),
+                "quote": ticket.get("quote"),
+                "quotes": ticket.get("quotes"),
+                "sent": False,
+            }
+            if log_payload.get("decision_reason") in (None, "", "processing"):
+                log_payload["decision_reason"] = "ticket_bridge_dry_run"
+        except Exception as e:
+            logger.warning(f"【{self.cookie_id}】票务桥执行失败（不影响原有回复）: {e}")
+
     # ==================== 消息处理入口 ====================
-    
+
     async def handle_chat_message(self, parsed_message: Dict[str, Any], websocket) -> None:
         """处理聊天消息(主入口)
         
@@ -651,8 +713,17 @@ class AutoReplyService:
                 )
                 if not ai_pause_enabled:
                     pause_manager.pause_chat(chat_id, self.cookie_id)
+                # 练习场景：两个托管账号互发（如保证有票 -> 樱花飞舞）也会走到这里。
+                # DRY RUN 模式下照样让票务桥看一眼、写日志，方便老板验证链路。
+                await self._try_ticket_bridge_dry_run(
+                    send_message, item_id, log_payload
+                )
                 return
-            
+
+            # 票务问价桥（练习模式）：DRY RUN 只把「本来要回的话」写进日志，不真发。
+            # 放在系统消息判断之前；真实客户问价也走这里。
+            await self._try_ticket_bridge_dry_run(send_message, item_id, log_payload)
+
             # 2. 检查是否是系统消息（参照旧框架message_handler_core.py）
             # 这些系统消息不需要自动回复
             if self.is_system_message_to_skip(send_message):

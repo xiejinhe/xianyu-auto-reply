@@ -432,7 +432,9 @@ class CookieRenewBrowserService:
 
             # 构建持久化上下文启动参数
             launch_kwargs: dict[str, Any] = {
-                "headless": False,
+                # 后台续期默认静默：旧版有头窗口只做 3 秒登录检测就关闭，
+                # 容易被误认为「扫码框还没扫就秒关」。需要人工观察时才显示窗口。
+                "headless": True,
                 "args": self.BROWSER_ARGS,
                 "viewport": {"width": 1280, "height": 720},
                 "user_agent": (
@@ -443,6 +445,9 @@ class CookieRenewBrowserService:
                 "locale": "zh-CN",
                 "timezone_id": "Asia/Shanghai",
             }
+            # 需要人工观察续期过程时显式打开窗口（排障用）
+            if os.environ.get("BROWSER_HEADLESS_VISIBLE", "").lower() == "true":
+                launch_kwargs["headless"] = False
             # Docker环境下强制无头模式（容器内无显示器）
             if os.environ.get("BROWSER_HEADLESS", "").lower() == "true":
                 launch_kwargs["headless"] = True

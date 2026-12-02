@@ -1124,10 +1124,22 @@ export function ChatNew() {
       conversationCache.convs = updateConvList(conversationCache.convs, cid, summary, msg, isViewingConv && isActiveAccount)
     }
     if (isViewingConv) {
+      // 两个托管账号互聊时 cid 是共享的，同一条消息会给两个账号各推一份；
+      // 而「正在看的会话」只按 cid 判断，两份都会进这个分支。
+      // 下面的投影只写屏幕账号的缓存，所以先按消息所属账号自己的视角
+      // 写回它自己的消息缓存——否则切到那个账号时，会话列表摘要有更新，
+      // 聊天窗口却停在旧消息（2026-12-02 保证有票↔樱花飞舞实测复现）。
+      // 该账号从没打开过这个会话时不新建空缓存，交给切过去时的 HTTP 全量加载。
+      const screenAccount = activeAccountIdRef.current
+      if (accountId !== screenAccount) {
+        const ownMessageCache = msgsCacheRef.current[accountId]?.[cid]
+        if (ownMessageCache) {
+          ownMessageCache.msgs = appendMsg(ownMessageCache.msgs, msg)
+        }
+      }
       // 正在看的会话：无论这条推送属于哪个账号，都投影到当前窗口。
       // 屏幕上下文是当前活跃账号的——消息缓存、消息列表、会话列表摘要
       // 全部按活跃账号写，订单角标也一起刷。
-      const screenAccount = activeAccountIdRef.current
       // ⚠️ 跨账号投影必须按屏幕账号重算左右：cid 在同一对用户之间共享，
       // 两个都是本系统托管的账号时，两条长连接都会收到同一条消息的推送，
       // 各自带上「自己视角」的 isSelf。直接把别账号视角的副本塞进当前

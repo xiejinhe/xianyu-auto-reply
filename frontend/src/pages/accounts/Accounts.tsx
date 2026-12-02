@@ -2029,7 +2029,7 @@ export function Accounts() {
               </div>
               <div>
                 <p className="font-medium text-slate-900 dark:text-slate-100 text-sm">扫码登录</p>
-                <p className="text-xs text-slate-500 dark:text-slate-400">推荐方式</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">新账号或老账号掉线，都扫这里恢复</p>
               </div>
             </button>
 

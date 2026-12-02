@@ -88,6 +88,22 @@ export default defineConfig({
       },
     },
   },
+  // 静态预览服务：dev 模式在本机转换 TSX 会卡死，改用构建产物 + preview 提供页面。
+  preview: {
+    port: 9000,
+    host: '0.0.0.0',
+    proxy: {
+      '/api': {
+        target: 'http://127.0.0.1:8089',
+        changeOrigin: true,
+        ws: true,
+      },
+      '/static': {
+        target: 'http://127.0.0.1:8089',
+        changeOrigin: true,
+      },
+    },
+  },
   build: {
     outDir: 'dist',
     assetsDir: 'assets',

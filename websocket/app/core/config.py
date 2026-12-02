@@ -60,6 +60,17 @@ class WebSocketConfig(BaseConfig):
         default="http://127.0.0.1:8089",
         alias="BACKEND_WEB_SERVICE_URL"
     )
+
+    # 票务问价桥（练习模式）：闲鱼收到问价 -> 票务 /api/ask 拿报价 -> 只记日志不真发
+    ticket_bridge_enabled: bool = Field(default=False, alias="TICKET_BRIDGE_ENABLED")
+    ticket_bridge_dry_run: bool = Field(default=True, alias="TICKET_BRIDGE_DRY_RUN")
+    ticket_bridge_url: str = Field(
+        default="http://127.0.0.1:4000", alias="TICKET_BRIDGE_URL"
+    )
+    ticket_bridge_template_name: str = Field(
+        default="边伯贤", alias="TICKET_BRIDGE_TEMPLATE_NAME"
+    )
+    ticket_bridge_timeout: float = Field(default=12.0, alias="TICKET_BRIDGE_TIMEOUT")
     
     # 静态文件目录（共享）
     static_dir: str = Field(default="static", alias="STATIC_DIR")

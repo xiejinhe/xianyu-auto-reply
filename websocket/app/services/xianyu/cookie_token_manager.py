@@ -1369,7 +1369,7 @@ class CookieTokenManager:
                     # 自动禁用账号
                     try:
                         from common.db.compat import db_manager
-                        db_manager.disable_account(self.cookie_id, reason="账号已掉线且未配置账号密码，自动禁用")
+                        db_manager.disable_account(self.cookie_id, reason="登录已过期，请在账号管理页点『扫码登录』重新扫本账号恢复")
                         logger.warning(f"【{self.cookie_id}】账号已自动禁用")
                     except Exception as disable_e:
                         logger.error(f"【{self.cookie_id}】自动禁用账号失败: {self._safe_str(disable_e)}")

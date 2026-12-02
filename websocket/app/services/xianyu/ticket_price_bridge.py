@@ -1,0 +1,177 @@
+"""
+票务问价桥（练习模式）：闲鱼客户问价 -> 票务系统 /api/ask -> 拿到对客报价。
+
+设计原则：
+1. 闲鱼侧不配任何 AI Key，算价/润色全在票务系统做。
+2. 默认 DRY RUN：只把「本来要回的话」写进消息日志 + 控制台，不真的发给客户。
+3. 模板自动识别：拿「客户问题 + 闲鱼商品标题」去票务系统匹配模板（蔡徐坤/容祖儿/边伯贤…）。
+   客户只说「1788 多少钱」时，靠商品标题里的明星名判断查哪场；
+   TICKET_BRIDGE_TEMPLATE_NAME 作为兜底（匹配不到时用）。
+4. 任何异常都吞掉，绝不影响原有自动回复链路。
+
+配置写在 websocket/.env（pydantic 从 .env 读，业务代码必须走 get_settings()）：
+    TICKET_BRIDGE_ENABLED=true
+    TICKET_BRIDGE_DRY_RUN=true
+    TICKET_BRIDGE_URL=http://127.0.0.1:4000
+    TICKET_BRIDGE_TEMPLATE_NAME=蔡徐坤      # 兜底模板
+    TICKET_BRIDGE_TIMEOUT=12
+"""
+from __future__ import annotations
+
+import asyncio
+import re
+import time
+from typing import Any, Optional
+
+import httpx
+from loguru import logger
+
+from app.core.config import get_settings
+
+# 模板列表轻量缓存：30 秒拉一次，避免每条消息都请求
+_tpl_cache: dict[str, Any] = {"list": [], "ts": 0.0}
+_tpl_lock = asyncio.Lock()
+
+# 城市/演出常用前缀，匹配明星名时剥掉，避免「香港容祖儿」只认「容祖儿」
+_CITY_PREFIX = "香港|澳门|深圳|广州|上海|北京|台北|高雄|新加坡|曼谷|吉隆坡|清远|珠海|佛山|东莞"
+# 人名/团名以外的干扰词，不能当明星关键词
+_STOP_WORDS = {"演唱会", "门票", "现场", "代拍", "出票", "收票", "总价", "价格", "票面", "内场", "看台", "连坐", "单张"}
+
+
+def _clean_name(name: str) -> str:
+    s = re.sub(rf"^(?:{_CITY_PREFIX})", "", (name or "").strip())
+    s = re.sub(r"[🛫🈲‼️🔥✈️🚫\s]", "", s)
+    s = re.sub(r"(现场群|粉丝群|其他|群)$", "", s)
+    return s.strip()
+
+
+def _keywords_of(tpl: dict[str, Any]) -> list[str]:
+    """模板名 + 手填 keyword，都当作可匹配的明星关键词。"""
+    out: list[str] = []
+    name = _clean_name(str(tpl.get("name") or ""))
+    if len(name) >= 2:
+        out.append(name.lower())
+    # 「香港蔡徐坤」剥城市后取中文主体，取前 2/3 字（群里常简称）
+    cn = re.sub(r"[a-z]", "", name, flags=re.I)
+    if len(cn) >= 2:
+        out.append(cn.lower())
+        if len(cn) > 2:
+            out.append(cn[:2].lower())
+            if len(cn) > 3:
+                out.append(cn[:3].lower())
+    for w in re.findall(r"[a-zA-Z]{3,}", name):
+        out.append(w.lower())
+    for kw in re.split(r"[\s,，、/|;；]+", str(tpl.get("keyword") or "")):
+        kw = kw.strip().lower()
+        if len(kw) >= 2 and kw not in _STOP_WORDS:
+            out.append(kw)
+    return sorted(set(out), key=len, reverse=True)
+
+
+async def _load_templates(client: httpx.AsyncClient, cfg) -> list[dict[str, Any]]:
+    """拉模板列表，30 秒缓存一次。"""
+    now = time.time()
+    if _tpl_cache["list"] and now - _tpl_cache["ts"] < 30:
+        return _tpl_cache["list"]
+    resp = await client.get(
+        cfg.ticket_bridge_url.rstrip("/") + "/api/templates",
+        timeout=cfg.ticket_bridge_timeout,
+    )
+    resp.raise_for_status()
+    data = resp.json()
+    if not data.get("ok"):
+        raise RuntimeError("票务系统 /api/templates 返回失败")
+    tpls = data.get("templates") or []
+    _tpl_cache["list"] = tpls
+    _tpl_cache["ts"] = now
+    return tpls
+
+
+def _pick_template(question: str, hint: str, templates: list[dict[str, Any]], fallback: str) -> Optional[dict[str, Any]]:
+    """
+    从「客户问题 + 商品标题」里认明星，选对应模板。
+    只认长度>=2 的关键词，且优先长词（「蔡徐坤」胜过「坤」）；
+    问题本身优先级高于商品标题（客户明说「容祖儿 20 号」就以问题为准）。
+    """
+    sources = [(question or "").lower(), (hint or "").lower()]
+    best: Optional[dict[str, Any]] = None
+    best_score = 0
+    for tpl in templates:
+        score = 0
+        for kw in _keywords_of(tpl):
+            if len(kw) < 2:
+                continue
+            for idx, text in enumerate(sources):
+                if text and kw in text:
+                    # 问题里命中权重更高；关键词越长越可信
+                    score += (3 if idx == 0 else 2) * len(kw)
+        if score > best_score:
+            best_score = score
+            best = tpl
+
+    if best is not None:
+        return best
+
+    # 没匹配到明星，退回配置里的兜底模板
+    want = (fallback or "").strip()
+    for tpl in templates:
+        name = str(tpl.get("name") or "").strip()
+        if want and name and (name == want or want in name):
+            return tpl
+    return None
+
+
+async def ask_ticket(question: str, *, quote_hint: str = "") -> Optional[dict[str, Any]]:
+    """问票务系统拿报价。返回 /api/ask 的完整结果，失败返回 None。
+
+    quote_hint: 闲鱼商品标题（含明星名），用来判断查哪个模板的价。
+    """
+    cfg = get_settings()
+    if not cfg.ticket_bridge_enabled:
+        return None
+
+    q = (question or "").strip()
+    if not q:
+        return None
+
+    # 练习阶段：两个测试号互发时可能只发“1111”这种短句，也照样问一遍，
+    # 好让老板在日志里看到桥的完整链路。
+    try:
+        async with httpx.AsyncClient() as client:
+            async with _tpl_lock:
+                templates = await _load_templates(client, cfg)
+            if not templates:
+                logger.warning("[票务桥] 票务系统还没有任何模板")
+                return None
+
+            tpl = _pick_template(q, quote_hint, templates, cfg.ticket_bridge_template_name)
+            if not tpl:
+                logger.warning(
+                    f"[票务桥] 从“{q} / {quote_hint}”没认出明星，"
+                    f"兜底模板“{cfg.ticket_bridge_template_name}”也没找到"
+                )
+                return None
+            tpl_id = str(tpl.get("_id") or "")
+            tpl_name = str(tpl.get("name") or "")
+
+            # 把商品标题拼进问题后面，帮助票务系统识别票档（VIP、1788 等）
+            asked = q
+            if quote_hint:
+                asked = f"{q}（商品：{quote_hint}）"
+
+            url = cfg.ticket_bridge_url.rstrip("/") + "/api/ask"
+            resp = await client.post(
+                url,
+                json={"templateId": tpl_id, "question": asked, "limit": 15},
+                timeout=cfg.ticket_bridge_timeout,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            if not data.get("ok"):
+                logger.warning(f"[票务桥] 票务问价失败: {data.get('error')}")
+                return None
+            data["matched_template"] = tpl_name
+            return data
+    except Exception as e:
+        logger.warning(f"[票务桥] 调用票务系统失败（不影响原有自动回复）: {e}")
+        return None
