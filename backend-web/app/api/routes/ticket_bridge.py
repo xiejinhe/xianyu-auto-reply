@@ -148,9 +148,9 @@ async def simulate_ask(
             if tpl is None:
                 return {"success": False, "message": "没认出明星，也没找到兜底模板（先去建模板）", "data": None}
 
+            # 商品标题只用于选模板；拼进问题会把标题里的年份/价格
+            # 当成客户条件（2026 变预算），也会破坏「29号还有票吗」的罗列分支。
             asked = q
-            if body.itemTitle:
-                asked = f"{q}（商品：{body.itemTitle}）"
             r = await client.post(
                 _TICKET_URL + "/api/ask",
                 json={"templateId": str(tpl.get("_id")), "question": asked, "limit": 15},

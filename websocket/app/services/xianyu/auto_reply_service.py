@@ -635,22 +635,36 @@ class AutoReplyService:
             if not cfg.ticket_bridge_enabled:
                 return False
 
+            sender = str(send_user_id or "").strip()
+            receiver = str(self.cookie_id or "").strip()
+            allow_from = self._bridge_allow_set(cfg.ticket_bridge_send_allow_from)
+            # 托管号之间的非白名单方向直接跳过（比如保证有票自动回复的报价，
+            # 又被樱花飞舞当成问价），避免把报价消息再查一次价、污染问价台记录。
+            if sender and is_managed_account(sender) and sender not in allow_from:
+                return False
+
             item_hint = ""
             if item_id:
                 try:
                     async with async_session_maker() as s:
                         acct = await self._get_account(s)
-                        if acct:
-                            it = (
-                                await s.execute(
-                                    select(XYCatalogItem).where(
-                                        XYCatalogItem.account_pk == acct.id,
-                                        XYCatalogItem.item_id == item_id,
-                                    )
+                        rows = (
+                            await s.execute(
+                                select(XYCatalogItem).where(
+                                    XYCatalogItem.item_id == item_id
                                 )
-                            ).scalars().first()
-                            if it:
-                                item_hint = it.title or ""
+                            )
+                        ).scalars().all()
+                        # 两个托管号互发测试时，商品挂在发消息那个号名下，
+                        # 而当前账号是收消息的号；只按当前账号查会丢掉商品标题，
+                        # 明星模板就只能靠问句兜底。优先当前账号，其次任一同 id 商品。
+                        it = None
+                        if acct:
+                            it = next((r for r in rows if r.account_pk == acct.id), None)
+                        if it is None and rows:
+                            it = rows[0]
+                        if it:
+                            item_hint = it.title or ""
                 except Exception:
                     pass
 
@@ -661,9 +675,6 @@ class AutoReplyService:
             if not answer:
                 return False
 
-            sender = str(send_user_id or "").strip()
-            receiver = str(self.cookie_id or "").strip()
-            allow_from = self._bridge_allow_set(cfg.ticket_bridge_send_allow_from)
             allow_to = self._bridge_allow_set(cfg.ticket_bridge_send_allow_to)
             # 真发四要素齐全 + 双向都在白名单里（且确实是对方发来的，不是自己）
             real_send = bool(
@@ -790,10 +801,12 @@ class AutoReplyService:
 
             # 票务问价桥：真实客户问价默认只记日志；只有命中白名单（测试号互发）才真发。
             # 放在系统消息判断之前。传 websocket 仅用于白名单命中时的真发。
-            await self._try_ticket_bridge_dry_run(
+            # 真发成功后直接收尾，避免主流程再走关键词/AI 自动回复造成双发。
+            if await self._try_ticket_bridge_dry_run(
                 send_message, item_id, log_payload,
                 websocket=websocket, chat_id=chat_id, send_user_id=send_user_id,
-            )
+            ):
+                return
 
             # 2. 检查是否是系统消息（参照旧框架message_handler_core.py）
             # 这些系统消息不需要自动回复

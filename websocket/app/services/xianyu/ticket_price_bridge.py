@@ -154,10 +154,10 @@ async def ask_ticket(question: str, *, quote_hint: str = "") -> Optional[dict[st
             tpl_id = str(tpl.get("_id") or "")
             tpl_name = str(tpl.get("name") or "")
 
-            # 把商品标题拼进问题后面，帮助票务系统识别票档（VIP、1788 等）
+            # 商品标题只用来选模板，不能再拼进问题：
+            # 标题里的「2026」「2388」会被 /api/ask 当成客户预算/票面，
+            # 还会让「29号还有票吗」因为多了数字而不再走罗列分支。
             asked = q
-            if quote_hint:
-                asked = f"{q}（商品：{quote_hint}）"
 
             url = cfg.ticket_bridge_url.rstrip("/") + "/api/ask"
             resp = await client.post(
