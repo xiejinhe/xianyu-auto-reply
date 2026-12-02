@@ -276,3 +276,9 @@ AGENTS.md
 
 # Windows 一键发布包（构建产物，不入库）
 release-win/
+
+# WorkBuddy 本地工作记录（不入库）
+.workbuddy/
+
+# 本地依赖备份目录
+frontend/node_modules.bak.*/
