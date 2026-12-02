@@ -1,0 +1,56 @@
+import { get, post } from '@/utils/request'
+
+const PREFIX = '/api/v1/ticket-bridge'
+
+export interface TicketQuote {
+  unit: number
+  total: number
+  cost: number
+  profit: number
+  marginPct: number
+}
+
+export interface TicketAskResult {
+  level: string
+  reply: string
+  answer: string
+  model: string
+  quote: TicketQuote | null
+  quotes: Array<{ tier: string; cost: number; count: number }> | null
+  matchedTemplate: string | null
+  templateId: string | null
+  sources?: unknown[]
+}
+
+export async function simulateAsk(payload: {
+  question: string
+  itemTitle?: string
+  templateId?: string
+}): Promise<{ success: boolean; message: string; data: TicketAskResult | null }> {
+  return post(`${PREFIX}/ask`, payload)
+}
+
+export interface BridgeLogItem {
+  id: number
+  createdAt: string | null
+  accountId: string
+  question: string | null
+  itemHint: string | null
+  matchedTemplate: string | null
+  answer: string | null
+  level: string | null
+  quote: TicketQuote | null
+  sent: boolean
+  sendMode: string | null
+  fromAccount: string | null
+  toAccount: string | null
+  decisionReason: string | null
+}
+
+export async function fetchBridgeLogs(limit = 30): Promise<{
+  success: boolean
+  message: string
+  data: BridgeLogItem[]
+}> {
+  return get(`${PREFIX}/logs?limit=${limit}`)
+}

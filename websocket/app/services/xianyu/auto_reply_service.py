@@ -601,19 +601,39 @@ class AutoReplyService:
         
         return False
     
-    async def _try_ticket_bridge_dry_run(
-        self, message: str, item_id: Optional[str], log_payload: Dict[str, Any]
-    ) -> None:
-        """票务问价桥（练习模式）：问票务系统拿报价，只写日志、不真发。
+    @staticmethod
+    def _bridge_allow_set(raw: Optional[str]) -> set:
+        """把逗号分隔的账号ID配置洗成集合。"""
+        return {
+            part.strip()
+            for part in str(raw or "").split(",")
+            if part and part.strip()
+        }
 
-        独立方法，异常全吞掉，绝不影响原有自动回复/暂停逻辑。
-        DRY_RUN=false 时这里也只记日志——真发逻辑尚未启用，避免误发给真实客户。
+    async def _try_ticket_bridge_dry_run(
+        self,
+        message: str,
+        item_id: Optional[str],
+        log_payload: Dict[str, Any],
+        *,
+        websocket=None,
+        chat_id: Optional[str] = None,
+        send_user_id: Optional[str] = None,
+    ) -> bool:
+        """票务问价桥：问票务系统拿报价。默认只写日志；命中白名单才真发。
+
+        白名单是「单向」的：发消息账号 ∈ ALLOW_FROM 且收消息账号 ∈ ALLOW_TO
+        才真发。这样樱花飞舞问、保证有票答；保证有票的回复不会被樱花飞舞再答一次，
+        不会两个号来回自动回复。任何异常都吞掉，绝不影响原有自动回复/暂停逻辑。
+
+        Returns:
+            True 表示真的发出去了（调用方可据此收尾），否则 False。
         """
         try:
             from app.core.config import get_settings as _get_ws_settings
             cfg = _get_ws_settings()
             if not cfg.ticket_bridge_enabled:
-                return
+                return False
 
             item_hint = ""
             if item_id:
@@ -636,16 +656,56 @@ class AutoReplyService:
 
             ticket = await ask_ticket(message, quote_hint=item_hint)
             if not ticket:
-                return
+                return False
             answer = str(ticket.get("answer") or ticket.get("reply") or "").strip()
             if not answer:
-                return
+                return False
 
-            logger.info(
-                f"【{self.cookie_id}】[票务桥-练习] 问价“{message}” -> 拟回复“{answer}” "
-                f"(模板={ticket.get('matched_template')}, level={ticket.get('level')}, "
-                f"model={ticket.get('model')}, 未发送)"
+            sender = str(send_user_id or "").strip()
+            receiver = str(self.cookie_id or "").strip()
+            allow_from = self._bridge_allow_set(cfg.ticket_bridge_send_allow_from)
+            allow_to = self._bridge_allow_set(cfg.ticket_bridge_send_allow_to)
+            # 真发四要素齐全 + 双向都在白名单里（且确实是对方发来的，不是自己）
+            real_send = bool(
+                websocket is not None
+                and chat_id
+                and sender
+                and sender != receiver
+                and sender in allow_from
+                and receiver in allow_to
             )
+
+            sent = False
+            send_results = None
+            if real_send:
+                send_results = await self._send_text_with_separator(
+                    websocket=websocket,
+                    chat_id=chat_id,
+                    send_user_id=sender,
+                    text=answer,
+                )
+                sent = bool(send_results) and all(
+                    bool(r.get("success")) for r in send_results
+                )
+                log_payload["process_status"] = "success" if sent else "failed"
+                log_payload["decision_reason"] = (
+                    "ticket_bridge_sent" if sent else "ticket_bridge_send_failed"
+                )
+                log_payload["send_result_json"] = send_results
+                logger.info(
+                    f"【{receiver}】[票务桥-真发] 收到“{sender}”问价“{message}” -> "
+                    f"已回“{answer}” (模板={ticket.get('matched_template')}, "
+                    f"level={ticket.get('level')}, 成功={sent})"
+                )
+            else:
+                logger.info(
+                    f"【{receiver}】[票务桥-练习] 问价“{message}” -> 拟回复“{answer}” "
+                    f"(模板={ticket.get('matched_template')}, level={ticket.get('level')}, "
+                    f"model={ticket.get('model')}, 未发送)"
+                )
+                if log_payload.get("decision_reason") in (None, "", "processing"):
+                    log_payload["decision_reason"] = "ticket_bridge_dry_run"
+
             log_payload.setdefault("context_snapshot", {})["ticket_bridge"] = {
                 "question": message,
                 "item_hint": item_hint,
@@ -655,12 +715,15 @@ class AutoReplyService:
                 "model": ticket.get("model"),
                 "quote": ticket.get("quote"),
                 "quotes": ticket.get("quotes"),
-                "sent": False,
+                "sent": sent,
+                "send_mode": "real" if real_send else "dry_run",
+                "from_account": sender,
+                "to_account": receiver,
             }
-            if log_payload.get("decision_reason") in (None, "", "processing"):
-                log_payload["decision_reason"] = "ticket_bridge_dry_run"
+            return sent
         except Exception as e:
             logger.warning(f"【{self.cookie_id}】票务桥执行失败（不影响原有回复）: {e}")
+            return False
 
     # ==================== 消息处理入口 ====================
 
@@ -713,16 +776,24 @@ class AutoReplyService:
                 )
                 if not ai_pause_enabled:
                     pause_manager.pause_chat(chat_id, self.cookie_id)
-                # 练习场景：两个托管账号互发（如保证有票 -> 樱花飞舞）也会走到这里。
-                # DRY RUN 模式下照样让票务桥看一眼、写日志，方便老板验证链路。
-                await self._try_ticket_bridge_dry_run(
-                    send_message, item_id, log_payload
-                )
+                # 两个托管账号互发（如樱花飞舞 -> 保证有票）也走到这里。
+                # 只有「确实是对面那个托管号发来的」才让票务桥看一眼：
+                # 命中白名单就真发，否则只记日志。
+                # 自己给真实客户发消息时 _sender_id == myid，直接跳过，
+                # 免得每条外发消息都白跑一次票务查价。
+                if _sender_id and _sender_id != myid:
+                    await self._try_ticket_bridge_dry_run(
+                        send_message, item_id, log_payload,
+                        websocket=websocket, chat_id=chat_id, send_user_id=send_user_id,
+                    )
                 return
 
-            # 票务问价桥（练习模式）：DRY RUN 只把「本来要回的话」写进日志，不真发。
-            # 放在系统消息判断之前；真实客户问价也走这里。
-            await self._try_ticket_bridge_dry_run(send_message, item_id, log_payload)
+            # 票务问价桥：真实客户问价默认只记日志；只有命中白名单（测试号互发）才真发。
+            # 放在系统消息判断之前。传 websocket 仅用于白名单命中时的真发。
+            await self._try_ticket_bridge_dry_run(
+                send_message, item_id, log_payload,
+                websocket=websocket, chat_id=chat_id, send_user_id=send_user_id,
+            )
 
             # 2. 检查是否是系统消息（参照旧框架message_handler_core.py）
             # 这些系统消息不需要自动回复

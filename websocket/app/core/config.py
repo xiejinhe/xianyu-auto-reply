@@ -71,7 +71,17 @@ class WebSocketConfig(BaseConfig):
         default="边伯贤", alias="TICKET_BRIDGE_TEMPLATE_NAME"
     )
     ticket_bridge_timeout: float = Field(default=12.0, alias="TICKET_BRIDGE_TIMEOUT")
-    
+
+    # 票务桥真发挡板：只有「发消息的账号」和「收消息的账号」同时在这个名单里，
+    # 才真的把查到的价回过去；其他任何情况一律只记日志不真发。
+    # 用逗号分隔的 account_id。默认空 = 谁都不真发（最安全）。
+    ticket_bridge_send_allow_from: str = Field(
+        default="", alias="TICKET_BRIDGE_SEND_ALLOW_FROM"
+    )
+    ticket_bridge_send_allow_to: str = Field(
+        default="", alias="TICKET_BRIDGE_SEND_ALLOW_TO"
+    )
+
     # 静态文件目录（共享）
     static_dir: str = Field(default="static", alias="STATIC_DIR")
 
