@@ -68,7 +68,10 @@ class XYAccount(TimestampMixin, Base):
     
     # 自动回复延迟时间(秒)，0表示不延迟立即回复
     reply_delay_seconds: Mapped[int] = mapped_column(Integer, default=0, comment="自动回复延迟时间(秒)，0表示立即回复")
-    
+
+    # 自动回复档位（账号级）：auto=全自动回复 / quote_only=只查价不回复 / off=全关人工接管
+    reply_mode: Mapped[str] = mapped_column(String(20), default="auto", comment="自动回复档位：auto/quote_only/off")
+
     # 禁用原因
     disable_reason: Mapped[str | None] = mapped_column(String(255), comment="禁用原因")
     

@@ -82,6 +82,13 @@ export const getAccountDetailsPaginated = async (
     pause_duration?: number
     message_expire_time?: number
     reply_delay_seconds?: number
+    reply_mode?: 'auto' | 'quote_only' | 'off'
+    risk_control?: {
+      delay_min?: number
+      delay_max?: number
+      rate_per_min?: number
+      rotate_enabled?: boolean
+    }
     username?: string
     login_password?: string
     show_browser?: boolean
@@ -165,6 +172,8 @@ export const getAccountDetailsPaginated = async (
       pause_duration: item.pause_duration,
       message_expire_time: item.message_expire_time,
       reply_delay_seconds: item.reply_delay_seconds,
+      reply_mode: item.reply_mode || 'auto',
+      risk_control: item.risk_control || {},
       username: item.username,
       login_password: item.login_password,
       show_browser: item.show_browser,
@@ -256,6 +265,20 @@ export const updateAccountMessageExpireTime = (id: string, messageExpireTime: nu
 // 更新自动回复延迟时间
 export const updateAccountReplyDelay = (id: string, replyDelaySeconds: number): Promise<ApiResponse> => {
   return put(`${COOKIE_PREFIX}/${id}/reply-delay`, { reply_delay_seconds: replyDelaySeconds })
+}
+
+// 更新自动回复档位 + 防风控参数（账号级）
+export interface ReplyPolicy {
+  reply_mode: 'auto' | 'quote_only' | 'off'
+  risk_control: {
+    delay_min: number
+    delay_max: number
+    rate_per_min: number
+    rotate_enabled: boolean
+  }
+}
+export const updateAccountReplyPolicy = (id: string, policy: ReplyPolicy): Promise<ApiResponse> => {
+  return put(`${COOKIE_PREFIX}/${id}/reply-policy`, policy)
 }
 
 // 更新定时补发货开关

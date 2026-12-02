@@ -631,8 +631,21 @@ class AutoReplyService:
         """
         try:
             from app.core.config import get_settings as _get_ws_settings
+            from app.services.xianyu.reply_policy import (
+                load_policy, MODE_AUTO, MODE_OFF, MODE_QUOTE_ONLY,
+                check_rate_limit, apply_random_delay, rotate_answer, is_risk_message,
+            )
             cfg = _get_ws_settings()
             if not cfg.ticket_bridge_enabled:
+                return False
+
+            # —— 三档开关（账号级）——
+            # off：全关人工接管，连价都不查，直接交回主流程（主流程也受档位约束，见 handle_chat_message）
+            policy = await load_policy(self.cookie_id)
+            mode = policy["mode"]
+            if mode == MODE_OFF:
+                log_payload["decision_reason"] = "reply_mode_off"
+                logger.info(f"【{self.cookie_id}】档位=全关人工接管，跳过票务查价")
                 return False
 
             sender = str(send_user_id or "").strip()
@@ -686,14 +699,60 @@ class AutoReplyService:
                 and receiver in allow_to
             )
 
+            # —— 防风控：安全问卷 / 风控卡片命中即停 ——
+            if is_risk_message(message):
+                log_payload["decision_reason"] = "risk_questionnaire_detected"
+                logger.warning(f"【{self.cookie_id}】检测到安全问卷/风控文案，停止自动回复: {message[:40]}")
+                log_payload.setdefault("context_snapshot", {})["ticket_bridge"] = {
+                    "question": message, "answer": answer, "blocked_by": "risk_questionnaire",
+                }
+                return False
+
+            # —— 档位=只查价不回复：算完价记日志，不发送 ——
+            if mode == MODE_QUOTE_ONLY:
+                log_payload["decision_reason"] = "quote_only"
+                logger.info(f"【{self.cookie_id}】档位=只查价不回复，已算价“{answer}”但不发送")
+                log_payload.setdefault("context_snapshot", {})["ticket_bridge"] = {
+                    "question": message, "item_hint": item_hint,
+                    "matched_template": ticket.get("matched_template"), "answer": answer,
+                    "level": ticket.get("level"), "quote": ticket.get("quote"),
+                    "sent": False, "send_mode": "quote_only",
+                }
+                return False
+
             sent = False
             send_results = None
+            final_answer = answer  # 默认原文；真发时经话术轮换后覆盖
             if real_send:
+                # —— 防风控：限频（发送前）——
+                if not await check_rate_limit(self.cookie_id, policy["risk"].get("rate_per_min", 20)):
+                    log_payload["decision_reason"] = "rate_limited"
+                    log_payload.setdefault("context_snapshot", {})["ticket_bridge"] = {
+                        "question": message, "answer": answer, "blocked_by": "rate_limit",
+                    }
+                    return False
+
+                # —— 防风控：随机延迟（必须在发送前）——
+                waited = await apply_random_delay(self.cookie_id, policy["risk"])
+                # 延迟期间若被人工介入暂停，放弃发送
+                if pause_manager.is_chat_paused(chat_id, self.cookie_id):
+                    log_payload["decision_reason"] = "risk_delay_chat_paused"
+                    logger.info(f"【{self.cookie_id}】防风控延迟结束，会话已被人工介入，放弃发送")
+                    return False
+
+                # —— 防风控：话术轮换（价格原样，只换客套外壳）——
+                final_answer = rotate_answer(answer, policy["risk"], salt=sender)
+                log_payload.setdefault("context_snapshot", {})["risk_control"] = {
+                    "delay_seconds": waited,
+                    "rate_per_min": policy["risk"].get("rate_per_min"),
+                    "rotated": final_answer != answer,
+                }
+
                 send_results = await self._send_text_with_separator(
                     websocket=websocket,
                     chat_id=chat_id,
                     send_user_id=sender,
-                    text=answer,
+                    text=final_answer,
                 )
                 sent = bool(send_results) and all(
                     bool(r.get("success")) for r in send_results
@@ -705,7 +764,7 @@ class AutoReplyService:
                 log_payload["send_result_json"] = send_results
                 logger.info(
                     f"【{receiver}】[票务桥-真发] 收到“{sender}”问价“{message}” -> "
-                    f"已回“{answer}” (模板={ticket.get('matched_template')}, "
+                    f"已回“{final_answer}” (模板={ticket.get('matched_template')}, "
                     f"level={ticket.get('level')}, 成功={sent})"
                 )
             else:
@@ -721,7 +780,8 @@ class AutoReplyService:
                 "question": message,
                 "item_hint": item_hint,
                 "matched_template": ticket.get("matched_template"),
-                "answer": answer,
+                "answer": final_answer,
+                "raw_answer": answer,
                 "level": ticket.get("level"),
                 "model": ticket.get("model"),
                 "quote": ticket.get("quote"),
@@ -799,6 +859,18 @@ class AutoReplyService:
                     )
                 return
 
+            # —— 三档开关（账号级）：在票务桥之前判断，控制整条自动回复链路 ——
+            # off=全关人工接管：任何自动回复都不发（含关键词/AI/默认），系统消息通知不受影响。
+            # quote_only=只查价不回复：票务桥会算价记日志，之后主流程一律不再发。
+            from app.services.xianyu.reply_policy import load_policy as _load_policy
+            _policy = await _load_policy(self.cookie_id)
+            _mode = _policy["mode"]
+            if _mode == "off":
+                log_payload["process_status"] = "skipped"
+                log_payload["decision_reason"] = "reply_mode_off"
+                logger.info(f"【{self.cookie_id}】档位=全关(人工接管)，跳过所有自动回复")
+                return
+
             # 票务问价桥：真实客户问价默认只记日志；只有命中白名单（测试号互发）才真发。
             # 放在系统消息判断之前。传 websocket 仅用于白名单命中时的真发。
             # 真发成功后直接收尾，避免主流程再走关键词/AI 自动回复造成双发。
@@ -806,6 +878,13 @@ class AutoReplyService:
                 send_message, item_id, log_payload,
                 websocket=websocket, chat_id=chat_id, send_user_id=send_user_id,
             ):
+                return
+
+            # quote_only 档：票务桥已算价记日志，主流程不再发任何回复
+            if _mode == "quote_only":
+                log_payload["process_status"] = "skipped"
+                log_payload["decision_reason"] = "quote_only"
+                logger.info(f"【{self.cookie_id}】档位=只查价不回复，主流程跳过自动回复")
                 return
 
             # 2. 检查是否是系统消息（参照旧框架message_handler_core.py）

@@ -414,6 +414,16 @@ class AccountService:
         self.session.add(account)
         await self.session.commit()
 
+    async def update_reply_policy(self, account: XYAccount, reply_mode: str, risk_control: dict | None) -> None:
+        """更新自动回复档位 + 防风控参数（风控参数存 metadata.risk_control）"""
+        account.reply_mode = reply_mode
+        if risk_control is not None:
+            metadata = dict(account.metadata_json or {})
+            metadata["risk_control"] = risk_control
+            account.metadata_json = metadata
+        self.session.add(account)
+        await self.session.commit()
+
     async def update_login_info(
         self,
         account: XYAccount,

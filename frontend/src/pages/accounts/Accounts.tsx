@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Plus, RefreshCw, QrCode, Key, Edit2, Trash2, Power, PowerOff, X, Loader2, Clock, CheckCircle, MessageSquare, Bot, Globe, Timer, ScanFace, ChevronLeft, ChevronRight, ChevronDown, ImagePlus, Filter, Repeat, MoreHorizontal, PackageCheck, Star, ShieldCheck, Flower2, Eye, EyeOff, Ban, Download, Upload, Send, Ticket, AlertCircle, Truck } from 'lucide-react'
-import { getAccountDetailsPaginated, deleteAccount, updateAccountCookie, updateAccountStatus, updateAccountsStatusBatch, closeAccountsNoticeBatch, clearTokenCacheBatch, updateAccountRemark, addAccount, generateQRLogin, checkQRLoginStatus, passwordLogin, checkPasswordLoginStatus, cancelPasswordLogin, updateAccountAutoConfirm, updateAccountPauseDuration, updateAccountMessageExpireTime, updateAccountReplyDelay, updateAccountLoginInfo, updateAccountScheduledRedelivery, updateAccountScheduledRate, updateAccountAutoPolish, updateAccountConfirmBeforeSend, updateAccountSendBeforeConfirm, updateAccountOnlySendCard, updateAccountAutoRedFlower, updateAccountAiReplyBlockOrderedUsers, getAIReplySettings, updateAIReplySettings, testAIConnection, fetchAIModels, AI_PROVIDER_OPTIONS, AI_PROVIDER_DEFAULT_BASE_URLS, getProxyConfig, updateProxyConfig, getFaceVerificationScreenshot, deleteFaceVerificationScreenshot, getConfirmReceiptMessage, updateConfirmReceiptMessage, uploadConfirmReceiptImage, exportAccountsExcel, importAccountsExcel, type AIProviderType, type AIModelOption, type ProxyConfig, type FaceVerificationScreenshot, type AccountFilterParams } from '@/api/accounts'
+import { getAccountDetailsPaginated, deleteAccount, updateAccountCookie, updateAccountStatus, updateAccountsStatusBatch, closeAccountsNoticeBatch, clearTokenCacheBatch, updateAccountRemark, addAccount, generateQRLogin, checkQRLoginStatus, passwordLogin, checkPasswordLoginStatus, cancelPasswordLogin, updateAccountAutoConfirm, updateAccountPauseDuration, updateAccountMessageExpireTime, updateAccountReplyDelay, updateAccountReplyPolicy, updateAccountLoginInfo, updateAccountScheduledRedelivery, updateAccountScheduledRate, updateAccountAutoPolish, updateAccountConfirmBeforeSend, updateAccountSendBeforeConfirm, updateAccountOnlySendCard, updateAccountAutoRedFlower, updateAccountAiReplyBlockOrderedUsers, getAIReplySettings, updateAIReplySettings, testAIConnection, fetchAIModels, AI_PROVIDER_OPTIONS, AI_PROVIDER_DEFAULT_BASE_URLS, getProxyConfig, updateProxyConfig, getFaceVerificationScreenshot, deleteFaceVerificationScreenshot, getConfirmReceiptMessage, updateConfirmReceiptMessage, uploadConfirmReceiptImage, exportAccountsExcel, importAccountsExcel, type AIProviderType, type AIModelOption, type ProxyConfig, type FaceVerificationScreenshot, type AccountFilterParams } from '@/api/accounts'
 import { getDefaultReply, updateDefaultReply, uploadDefaultReplyImage } from '@/api/keywords'
 import { getAutoRateConfig, updateAutoRateConfig } from '@/api/autoRate'
 import { checkAdminDefaultPassword } from '@/api/auth'
@@ -20,7 +20,7 @@ import { RefundCancelModal } from './RefundCancelModal'
 import { AgreeDeliverModal } from './AgreeDeliverModal'
 import type { AccountDetail } from '@/types'
 
-type ModalType = 'qrcode' | 'password' | 'manual' | 'edit' | 'default-reply' | 'ai-settings' | 'proxy-settings' | 'message-expire-time' | 'reply-delay' | 'face-verification' | 'confirm-receipt' | 'auto-rate' | 'delivery-disabled' | 'refund-cancel' | 'agree-deliver' | null
+type ModalType = 'qrcode' | 'password' | 'manual' | 'edit' | 'default-reply' | 'ai-settings' | 'proxy-settings' | 'message-expire-time' | 'reply-delay' | 'reply-policy' | 'face-verification' | 'confirm-receipt' | 'auto-rate' | 'delivery-disabled' | 'refund-cancel' | 'agree-deliver' | null
 type DefaultReplyType = 'text' | 'api' | 'external_contact'
 
 const normalizeDefaultReplyType = (replyType: unknown): DefaultReplyType => {
@@ -238,6 +238,14 @@ export function Accounts() {
   const [replyDelayAccount, setReplyDelayAccount] = useState<AccountWithKeywordCount | null>(null)
   const [replyDelay, setReplyDelay] = useState(0)
   const [replyDelaySaving, setReplyDelaySaving] = useState(false)
+  // 回复策略（三档开关 + 防风控）
+  const [replyPolicyAccount, setReplyPolicyAccount] = useState<AccountWithKeywordCount | null>(null)
+  const [replyMode, setReplyMode] = useState<'auto' | 'quote_only' | 'off'>('auto')
+  const [riskDelayMin, setRiskDelayMin] = useState(3)
+  const [riskDelayMax, setRiskDelayMax] = useState(15)
+  const [riskRate, setRiskRate] = useState(20)
+  const [riskRotate, setRiskRotate] = useState(true)
+  const [replyPolicySaving, setReplyPolicySaving] = useState(false)
 
   // 人脸验证状态
   const [faceVerificationAccount, setFaceVerificationAccount] = useState<AccountWithKeywordCount | null>(null)
@@ -1750,6 +1758,49 @@ export function Accounts() {
     setActiveModal('reply-delay')
   }
 
+  // ==================== 回复策略（三档开关 + 防风控） ====================
+  const openReplyPolicyModal = (account: AccountWithKeywordCount) => {
+    setReplyPolicyAccount(account)
+    const rc = (account as any).risk_control || {}
+    setReplyMode(((account as any).reply_mode as 'auto' | 'quote_only' | 'off') || 'auto')
+    setRiskDelayMin(rc.delay_min ?? 3)
+    setRiskDelayMax(rc.delay_max ?? 15)
+    setRiskRate(rc.rate_per_min ?? 20)
+    setRiskRotate(rc.rotate_enabled !== false)
+    setActiveModal('reply-policy')
+  }
+
+  const handleSaveReplyPolicy = async () => {
+    if (!replyPolicyAccount) return
+    if (riskDelayMin > riskDelayMax) {
+      addToast({ type: 'error', message: '延迟下限不能大于上限' })
+      return
+    }
+    try {
+      setReplyPolicySaving(true)
+      const result = await updateAccountReplyPolicy(replyPolicyAccount.id, {
+        reply_mode: replyMode,
+        risk_control: {
+          delay_min: riskDelayMin,
+          delay_max: riskDelayMax,
+          rate_per_min: riskRate,
+          rotate_enabled: riskRotate,
+        },
+      })
+      if (result.success) {
+        addToast({ type: 'success', message: '回复策略已保存' })
+        closeModal()
+        loadAccounts()
+      } else {
+        addToast({ type: 'error', message: result.message || '保存失败' })
+      }
+    } catch {
+      addToast({ type: 'error', message: '保存失败' })
+    } finally {
+      setReplyPolicySaving(false)
+    }
+  }
+
   const handleSaveReplyDelay = async () => {
     if (!replyDelayAccount) return
 
@@ -2765,6 +2816,13 @@ export function Accounts() {
                     >
                       <Timer className="w-3.5 h-3.5 text-orange-500" />
                       <span className="text-slate-700 dark:text-slate-300">消息等待</span>
+                    </button>
+                    <button
+                      onClick={() => { openReplyPolicyModal(account); setMoreMenuAccountId(null) }}
+                      className="w-full flex items-center gap-2 px-3 py-2 text-xs hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
+                      <span className="text-slate-700 dark:text-slate-300">回复策略·防风控</span>
                     </button>
                     <button
                       onClick={() => { openReplyDelayModal(account); setMoreMenuAccountId(null) }}
@@ -4236,6 +4294,93 @@ export function Accounts() {
       )}
 
       {/* 自动回复延迟设置弹窗 */}
+      {activeModal === 'reply-policy' && replyPolicyAccount && (
+        <div className="modal-overlay">
+          <div className="modal-content max-w-lg">
+            <div className="modal-header">
+              <h2 className="modal-title">回复策略 · 防风控</h2>
+              <button onClick={closeModal} className="modal-close">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="modal-body space-y-4">
+              <div className="bg-emerald-50 dark:bg-emerald-900/20 rounded-lg p-3 text-sm text-emerald-700 dark:text-emerald-300">
+                账号: <span className="font-medium">{replyPolicyAccount.id}</span>
+              </div>
+
+              {/* 三档开关 */}
+              <div>
+                <div className="text-sm font-medium mb-2">自动回复档位</div>
+                <div className="grid grid-cols-3 gap-2">
+                  {([
+                    { v: 'auto', t: '全自动', d: '忙时：算价并自动回复' },
+                    { v: 'quote_only', t: '只查价', d: '闲时：只算价记日志，不回复' },
+                    { v: 'off', t: '全关', d: '人工接管：完全不自动回复' },
+                  ] as const).map((o) => (
+                    <button
+                      key={o.v}
+                      type="button"
+                      onClick={() => setReplyMode(o.v)}
+                      className={`text-left p-3 rounded-lg border transition-colors ${
+                        replyMode === o.v
+                          ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-900/30'
+                          : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <div className="text-sm font-medium">{o.t}</div>
+                      <div className="text-xs text-slate-500 mt-1">{o.d}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* 防风控参数 */}
+              <div className="border-t border-slate-200 dark:border-slate-700 pt-4">
+                <div className="text-sm font-medium mb-1">防风控参数</div>
+                <div className="text-xs text-slate-500 mb-3">模拟人工节奏，降低触发闲鱼安全问卷的概率</div>
+                <div className="grid grid-cols-2 gap-3">
+                  <label className="block">
+                    <span className="text-xs text-slate-600 dark:text-slate-400">随机延迟下限（秒）</span>
+                    <input type="number" min={0} max={120} value={riskDelayMin}
+                      onChange={(e) => setRiskDelayMin(Number(e.target.value))}
+                      className="mt-1 w-full px-2 py-1.5 text-sm rounded border border-slate-200 dark:border-slate-700 bg-transparent" />
+                  </label>
+                  <label className="block">
+                    <span className="text-xs text-slate-600 dark:text-slate-400">随机延迟上限（秒）</span>
+                    <input type="number" min={0} max={120} value={riskDelayMax}
+                      onChange={(e) => setRiskDelayMax(Number(e.target.value))}
+                      className="mt-1 w-full px-2 py-1.5 text-sm rounded border border-slate-200 dark:border-slate-700 bg-transparent" />
+                  </label>
+                  <label className="block">
+                    <span className="text-xs text-slate-600 dark:text-slate-400">每分钟最多回复（条）</span>
+                    <input type="number" min={0} max={600} value={riskRate}
+                      onChange={(e) => setRiskRate(Number(e.target.value))}
+                      className="mt-1 w-full px-2 py-1.5 text-sm rounded border border-slate-200 dark:border-slate-700 bg-transparent" />
+                  </label>
+                  <div className="flex items-end pb-1">
+                    <label className="flex items-center gap-2 cursor-pointer text-xs text-slate-600 dark:text-slate-400">
+                      <input type="checkbox" checked={riskRotate}
+                        onChange={(e) => setRiskRotate(e.target.checked)}
+                        className="w-4 h-4" />
+                      话术轮换（价格不变，只换说法）
+                    </label>
+                  </div>
+                </div>
+                <div className="mt-3 text-xs text-slate-400">
+                  建议：延迟 3–15 秒、每分钟不超过 20 条。检测到闲鱼安全问卷会自动停发。
+                </div>
+              </div>
+            </div>
+            <div className="modal-footer">
+              <button type="button" onClick={closeModal} className="btn-ios-secondary" disabled={replyPolicySaving}>取消</button>
+              <button type="button" onClick={handleSaveReplyPolicy} className="btn-ios-primary" disabled={replyPolicySaving}>
+                {replyPolicySaving ? '保存中...' : '保存策略'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {activeModal === 'reply-delay' && replyDelayAccount && (
         <div className="modal-overlay">
           <div className="modal-content max-w-md">

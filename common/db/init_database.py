@@ -571,6 +571,7 @@ class DatabaseInitializer:
                 proxy_pass VARCHAR(255) COMMENT '代理密码',
                 message_expire_time INT DEFAULT 3600 COMMENT '相同消息等待时间(秒)',
                 reply_delay_seconds INT DEFAULT 0 COMMENT '自动回复延迟时间(秒)，0表示立即回复',
+                reply_mode VARCHAR(20) DEFAULT 'auto' COMMENT '自动回复档位：auto/quote_only/off',
                 disable_reason VARCHAR(255) COMMENT '禁用原因',
                 scheduled_redelivery TINYINT(1) NOT NULL DEFAULT 0 COMMENT '定时补发货开关',
                 scheduled_rate TINYINT(1) NOT NULL DEFAULT 0 COMMENT '定时补评价开关',
@@ -2096,6 +2097,7 @@ class DatabaseInitializer:
             ("agree_deliver_enabled", "TINYINT(1) NOT NULL DEFAULT 0 COMMENT '同意后发货开关'", "refund_cancel_timeout"),
             ("agree_deliver_notify_message", "VARCHAR(2000) DEFAULT NULL COMMENT '同意后发货-通知用户信息'", "agree_deliver_enabled"),
             ("agree_deliver_pickup_url", "VARCHAR(255) DEFAULT NULL COMMENT '同意后发货-提货URL'", "agree_deliver_notify_message"),
+            ("reply_mode", "VARCHAR(20) DEFAULT 'auto' COMMENT '自动回复档位：auto/quote_only/off'", "reply_delay_seconds"),
         ],
         "xy_orders": [
             ("card_only_delivered", "TINYINT(1) NOT NULL DEFAULT 0 COMMENT '仅发卡券流程是否已处理'", "delivery_fail_reason"),

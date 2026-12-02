@@ -39,6 +39,8 @@ class AccountDetail(BaseModel):
     pause_duration: int | None = None
     message_expire_time: int | None = None
     reply_delay_seconds: int | None = None
+    reply_mode: str | None = None
+    risk_control: dict | None = None
     username: str | None = None
     login_password: str | None = None
     show_browser: bool = False
@@ -110,6 +112,12 @@ class AccountMessageExpireTimeUpdate(BaseModel):
 class AccountReplyDelayUpdate(BaseModel):
     """自动回复延迟时间更新"""
     reply_delay_seconds: int = Field(..., ge=0, le=3600, description="自动回复延迟时间(秒)，范围0-3600，0表示立即回复")
+
+
+class AccountReplyPolicyUpdate(BaseModel):
+    """自动回复档位 + 防风控参数（账号级）"""
+    reply_mode: str = Field("auto", pattern="^(auto|quote_only|off)$", description="auto=全自动回复 / quote_only=只查价不回复 / off=全关人工接管")
+    risk_control: dict | None = Field(None, description="防风控参数：delay_min/delay_max/rate_per_min/rotate_enabled")
 
 
 class AccountScheduledRedeliveryUpdate(BaseModel):
