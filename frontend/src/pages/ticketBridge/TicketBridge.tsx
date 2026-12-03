@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
-import { RefreshCw, Search, Copy, Clock, ChevronRight } from 'lucide-react'
+import { RefreshCw, Search, Copy, Clock, ChevronRight, Send } from 'lucide-react'
 import { useUIStore } from '@/store/uiStore'
-import { get as apiGet } from '@/utils/request'
+import { get as apiGet, post as apiPost } from '@/utils/request'
 import {
   simulateAsk, fetchBridgeLogs, type TicketAskResult, type BridgeLogItem,
 } from '@/api/ticketBridge'
@@ -9,13 +9,14 @@ import {
 const LEVEL_META: Record<string, { cls: string; label: string }> = {
   yes: { cls: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300', label: '可直接发' },
   list: { cls: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300', label: '按票档罗列' },
+  catalog: { cls: 'bg-violet-100 text-violet-700 dark:bg-violet-900/30 dark:text-violet-300', label: '票档常识' },
   maybe: { cls: 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300', label: '建议先确认' },
   near: { cls: 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300', label: '相近的' },
   no: { cls: 'bg-slate-100 text-slate-600 dark:bg-slate-700 dark:text-slate-300', label: '没搜到' },
 }
 
 const EXAMPLES = [
-  '29号还有票吗？', '29号1988内场多少钱', '20号980多少钱', 'VIP什么价', '还有票吗',
+  '29号还有票吗？', '29号1988内场多少钱', '20号980多少钱', '都有什么票面啊', 'VIP什么价', '还有票吗',
 ]
 
 interface TemplateOpt { _id: string; name: string; keyword?: string }
@@ -41,6 +42,10 @@ export default function TicketBridge() {
   const [logLoading, setLogLoading] = useState(false)
   const [autoRefresh, setAutoRefresh] = useState(true)
 
+  const [qqStatus, setQqStatus] = useState<{ enabled: boolean; userId: string; groupId: string } | null>(null)
+  const [qqMsg, setQqMsg] = useState('测试：闲鱼客服机器人已连上 QQ')
+  const [qqSending, setQqSending] = useState(false)
+
   const loadTemplates = useCallback(async () => {
     try {
       const r = await apiGet<{ ok: boolean; templates: TemplateOpt[] }>('/api/v1/ticket-bridge/templates')
@@ -56,7 +61,14 @@ export default function TicketBridge() {
     } catch { setLogs([]) } finally { setLogLoading(false) }
   }, [])
 
-  useEffect(() => { loadTemplates(); loadLogs() }, [loadTemplates, loadLogs])
+  const loadQqStatus = useCallback(async () => {
+    try {
+      const r = await apiGet<{ success: boolean; data: { enabled: boolean; userId: string; groupId: string } }>('/api/v1/qq-notify/status')
+      if (r?.success) setQqStatus(r.data)
+    } catch { setQqStatus(null) }
+  }, [])
+
+  useEffect(() => { loadTemplates(); loadLogs(); loadQqStatus() }, [loadTemplates, loadLogs, loadQqStatus])
 
   useEffect(() => {
     if (!autoRefresh) return
@@ -83,6 +95,18 @@ export default function TicketBridge() {
   const doCopy = async (text: string) => {
     if (await copyText(text)) addToast({ type: 'success', message: '已复制' })
     else addToast({ type: 'error', message: '复制失败，请手动选择' })
+  }
+
+  const sendQq = async () => {
+    if (!qqMsg.trim()) { addToast({ type: 'warning', message: '先填要发的内容' }); return }
+    setQqSending(true)
+    try {
+      const r = await apiPost<{ success: boolean; message: string }>('/api/v1/qq-notify/send', { message: qqMsg.trim() })
+      if (r?.success) addToast({ type: 'success', message: 'QQ 已收到' })
+      else addToast({ type: 'error', message: r?.message || '发送失败' })
+    } catch (e) {
+      addToast({ type: 'error', message: e instanceof Error ? e.message : '发送失败' })
+    } finally { setQqSending(false) }
   }
 
   const lv = LEVEL_META[result?.level || ''] || LEVEL_META.no
@@ -164,6 +188,15 @@ export default function TicketBridge() {
                 <Copy size={14} /> 复制这段话
               </button>
 
+              {result.knowledge && (result.knowledge.faces.length > 0 || result.knowledge.tiers.length > 0 || result.knowledge.areas.length > 0) && (
+                <div className="mt-4 rounded-lg border border-violet-200 dark:border-violet-800 bg-violet-50/60 dark:bg-violet-900/20 p-3 text-xs text-violet-800 dark:text-violet-200">
+                  <b>AI 已记住的票档常识</b>（只帮它听懂客户，不当价格）：
+                  {result.knowledge.faces.length > 0 && <span className="ml-2">票面 {result.knowledge.faces.join(' / ')}</span>}
+                  {result.knowledge.areas.length > 0 && <span className="ml-2">区域 {result.knowledge.areas.join(' / ')}</span>}
+                  {result.knowledge.tiers.length > 0 && <span className="ml-2">票档 {result.knowledge.tiers.join(' / ')}</span>}
+                </div>
+              )}
+
               {result.quote && (
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-5">
                   {[
@@ -192,6 +225,28 @@ export default function TicketBridge() {
               )}
             </div>
           )}
+        </div>
+      </div>
+
+      {/* QQ 通知 */}
+      <div className={`${cardCls} mt-4 p-5`}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-medium text-slate-800 dark:text-slate-200">QQ 成交通知</h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              买家一付款，机器人就给你发「订单已成交，去发货」。这里可以先发一条测试。
+            </p>
+          </div>
+          <span className={`text-xs px-2 py-1 rounded-full ${qqStatus?.enabled ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300' : 'bg-slate-100 text-slate-600 dark:bg-slate-700 dark:text-slate-300'}`}>
+            {qqStatus ? (qqStatus.enabled ? '已开启 → ' + (qqStatus.groupId ? '群 ' + qqStatus.groupId : 'QQ ' + qqStatus.userId) : '未开启（去 .env 里开）') : '读取状态失败'}
+          </span>
+        </div>
+        <div className="flex flex-col sm:flex-row gap-2 mt-4">
+          <input value={qqMsg} onChange={(e) => setQqMsg(e.target.value)} className={inputCls} placeholder="要发给自己 QQ 的内容" />
+          <button onClick={sendQq} disabled={qqSending}
+            className="flex items-center justify-center gap-2 rounded-lg bg-slate-800 hover:bg-slate-900 dark:bg-slate-600 dark:hover:bg-slate-500 disabled:opacity-50 text-white px-4 py-2 text-sm font-medium whitespace-nowrap">
+            <Send size={15} /> {qqSending ? '发送中…' : '发一条测试'}
+          </button>
         </div>
       </div>
 

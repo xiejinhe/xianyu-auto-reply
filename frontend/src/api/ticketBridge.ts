@@ -10,6 +10,13 @@ export interface TicketQuote {
   marginPct: number
 }
 
+export interface TicketKnowledge {
+  faces: number[]
+  tiers: string[]
+  areas: string[]
+  days: string[]
+}
+
 export interface TicketAskResult {
   level: string
   reply: string
@@ -19,6 +26,7 @@ export interface TicketAskResult {
   quotes: Array<{ tier: string; cost: number; count: number }> | null
   matchedTemplate: string | null
   templateId: string | null
+  knowledge?: TicketKnowledge
   sources?: unknown[]
 }
 

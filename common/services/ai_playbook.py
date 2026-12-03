@@ -46,6 +46,10 @@ LOCKED_RULES: List[Dict[str, str]] = [
         "key": "no_promise",
         "text": "不承诺“保证有票”“百分百真票”“绝对能进场”，也不承诺具体发货时间。",
     },
+    {
+        "key": "ticket_basics",
+        "text": "票面数字（如 1688/988/788）是面值，不是售价；内场、看台、VIP、SVIP 是区域或票档。问“有哪些票面”按【票务常识】说，但绝不拿常识里的数字当报价。",
+    },
 ]
 
 # 可调规则：能关、能改文案。text 是给 AI 看的原话，label 是给人看的名字。
@@ -392,6 +396,27 @@ def render_ticket_quote(quote: Any, question: str = "") -> str:
     if quote.get("where"):
         lines.append(f"位置：{quote['where']}")
 
+    knowledge = quote.get("knowledge") if isinstance(quote, dict) else None
+    kb_lines: List[str] = []
+    if isinstance(knowledge, dict):
+        faces = [str(x) for x in (knowledge.get("faces") or []) if str(x).isdigit()]
+        areas = [str(x) for x in (knowledge.get("areas") or []) if str(x)]
+        tiers = [str(x) for x in (knowledge.get("tiers") or []) if str(x)]
+        days = [str(x) for x in (knowledge.get("days") or []) if str(x).isdigit()]
+        if faces:
+            kb_lines.append("票面（面值，不是售价）：" + "、".join(faces))
+        if areas:
+            kb_lines.append("区域/位置类型：" + "、".join(areas))
+        if tiers:
+            kb_lines.append("文字票档：" + "、".join(tiers))
+        if days:
+            kb_lines.append("场次日期：" + "、".join(d + "号" for d in days))
+        if kb_lines:
+            kb_lines.append(
+                "客户问“有哪些票面/什么档位”时按这份常识回答；"
+                "但这份常识不是报价，绝不能把里面的数字当售价报给客户。"
+            )
+
     if level == "no":
         lines.append("结论=没有：如实说没看到这个票，可以帮客户盯着，绝不许报任何价格。")
     elif level in ("maybe", "near"):
@@ -401,7 +426,11 @@ def render_ticket_quote(quote: Any, question: str = "") -> str:
         )
     elif level == "yes":
         lines.append("结论=确定有：可以直接报这个价，并引导客户拍下。")
-    return "【本次报价（唯一价格来源）】\n" + "\n".join(lines)
+
+    quote_block = "【本次报价（唯一价格来源）】\n" + "\n".join(lines)
+    if kb_lines:
+        return "【票务常识（帮你听懂客户，不是报价）】\n" + "\n".join(kb_lines) + "\n\n" + quote_block
+    return quote_block
 
 
 def build_sample_quote(

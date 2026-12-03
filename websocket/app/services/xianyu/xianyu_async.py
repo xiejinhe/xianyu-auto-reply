@@ -172,6 +172,7 @@ class XianyuAsync:
         self._lock_hold_info = {}  # 锁持有信息 {lock_key: {locked, lock_time, release_time, task}}
         self.confirmed_orders = {}  # 已确认订单字典 {order_id: confirm_time}
         self.order_confirm_cooldown = 300  # 确认发货冷却时间（秒）
+        self._qq_notified_orders = set()  # 已推过 QQ 的成交订单，避免同一单重复提醒
         self.yifan_account_lock = asyncio.Lock()  # 亦凡账号锁
         self.yifan_account_waiting = False  # 亦凡账号等待状态
         
@@ -1332,6 +1333,22 @@ class XianyuAsync:
                     await deduct_for_order(self.cookie_id, order_id, item_id)
                 except Exception as e:
                     logger.warning(f"【{self.cookie_id}】自有票扣减钩子异常（不影响订单）: {e}")
+                # QQ 主动通知：买家已付款就提醒老板去发货（失败只记日志）
+                if order_status == "pending_ship" and order_id not in self._qq_notified_orders:
+                    try:
+                        from common.services.qq_notifier import notify_order_paid
+                        ok, reason = await notify_order_paid(
+                            order_id,
+                            account_id=self.cookie_id,
+                            buyer_id=buyer_id,
+                            item_id=item_id,
+                        )
+                        if ok:
+                            self._qq_notified_orders.add(order_id)
+                        else:
+                            logger.info(f"【{self.cookie_id}】QQ 成交通知未发: {reason}")
+                    except Exception as e:
+                        logger.warning(f"【{self.cookie_id}】QQ 成交通知钩子异常（不影响订单）: {e}")
             except Exception as e:
                 logger.error(f"【{self.cookie_id}】创建订单失败: {e}")
             

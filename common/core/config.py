@@ -114,6 +114,17 @@ class BaseConfig(BaseSettings):
     # 服务地址配置
     websocket_service_url: str = Field(default="http://127.0.0.1:8001")
 
+    # QQ 主动通知（OneBot 11 / NapCat / go-cqhttp HTTP API）
+    # 关掉时所有发送都直接跳过，不影响原有流程。
+    qq_notify_enabled: bool = Field(default=False, alias="QQ_NOTIFY_ENABLED")
+    qq_notify_api_url: str = Field(
+        default="http://127.0.0.1:3000", alias="QQ_NOTIFY_API_URL"
+    )
+    qq_notify_token: str = Field(default="", alias="QQ_NOTIFY_TOKEN", repr=False)
+    qq_notify_user_id: str = Field(default="", alias="QQ_NOTIFY_USER_ID")
+    qq_notify_group_id: str = Field(default="", alias="QQ_NOTIFY_GROUP_ID")
+    qq_notify_timeout: float = Field(default=5.0, alias="QQ_NOTIFY_TIMEOUT")
+
     # 数据库备份文件目录（Docker 环境通过共享卷挂载，本地回退到 backups）
     # 通过环境变量 BACKUP_DIR 配置，禁止写死 localhost / 绝对路径
     backup_dir: str = Field(default="backups", alias="BACKUP_DIR")
