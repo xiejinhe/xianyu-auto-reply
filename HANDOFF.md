@@ -368,6 +368,9 @@ curl -s "http://127.0.0.1:4000/api/templates"
 闲鱼 `dev`：
 
 ```
+88ae396 feat: 商品档案支持多商品共用，代拍禁说佣金
+58f5a8a feat: 商品档案支持代拍与纸质票分流，代拍走自带价目表不查群
+dccf04e feat: 主规则书全局化，规则书改为账号微调，账号API配置折叠
 3c99236 feat: AI Key 与总规则全局化，账号只留开关与细节
 d28dbf0 feat: AI 注入票档常识并接入 QQ 成交通知
 b41099b feat(ai): DeepSeek润色接入 + 票务桥真发前AI润色 + 自有票/话术模板/AI规则书/防风控档位
@@ -380,3 +383,37 @@ b41099b feat(ai): DeepSeek润色接入 + 票务桥真发前AI润色 + 自有票/
 956896d feat(ask): /api/ask 支持传入自有票列表参与查价
 4204d26 fix(ask): 挡住座位区号被当票价 + 模糊问价不再乱报数字
 ```
+
+---
+
+## 15. 商品档案：一份档案多商品（最新）
+
+### 是什么
+`/item-profiles` 页面已从「每商品一份档案」升级为「一份档案勾选多个商品共用」。
+比如「汪苏泷代拍」填一份价目表 + 规则答案，勾选 A/B 两个账号上的三个商品即可，
+三处报价完全一致，不用重复填。**一个商品只能属于一份档案**（后端有冲突检测）。
+
+### 数据模型（重要）
+`xy_item_profiles` 表：
+- `targets` JSON = `[{account_id, item_id}, ...]` —— **唯一真相源**。
+- `name` = 档案名；`account_id`/`item_id` 只是 targets[0] 的镜像，兼容旧查询，别当主数据用。
+- 已去掉旧唯一键 `uk_item_profile_account_item`；`init_database.migrate_columns` 会自动 drop 它并补 name/targets 列。
+- 反查入口统一走 `item_profile_service.normalize_targets()` 和 `load_item_profile(session, account_id, item_id)`。
+
+后端路由：`GET/DELETE /api/v1/item-profiles/by-id/{id}` 按档案操作；
+`GET /{account_id}/{item_id}` 保留按商品反查；PUT body 用 `id` 更新、`targets` 传多商品；
+旧客户端只传 `account_id/item_id` 仍可用（自动包成单元素 targets）。
+
+### 代拍话术红线（补充）
+- 闸门新增 `DAIPAI_FORBIDDEN_WORDS=("佣金","后台")`，只对代拍票生效。
+- **不要禁「本金」**：标准话术「票面本金我做链接时一起放进去」里就有，禁了会误伤正确报价。
+
+### 验收状态
+全量自动化测试 **53 PASS / 0 FAIL**（脚本 `%TEMP%/xy_full_test.py`，测试数据 TEST_ACC_* 跑完已删）：
+多选保存/反查/冲突/更新移除、权限、CSV 模板、服务层多账号读同一档案、prompt 分层、
+闸门（报上限/让下限/区间内放行、破下限/甩区间/身份证/佣金拦截）、纸质票老链路、
+票务三回归（¥1,400 / 如实说没有 / 6区¥3,800）、5 个前端页面。
+
+测试脚本坑：从仓库根目录跑必须显式注入 `MYSQL_HOST=127.0.0.1` +
+`MYSQL_USER=xianyu/MYSQL_PASSWORD=xianyu@2026/MYSQL_DATABASE=xianyu_data`，
+否则 `.env` 不加载、`load_item_profile` 的 `except` 把连接失败吞成 None。服务本身不受影响。

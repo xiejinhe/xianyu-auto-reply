@@ -1,8 +1,14 @@
 """商品档案：给 AI 看的商品事实与代拍价目表。
 
 与 xy_catalog_items 解耦：商品数据从闲鱼抓取会被覆盖，档案是本系统自己维护的，
-不会被同步任务改写。一个商品（account_id + item_id）一份档案，分纸质票/代拍两类。
+不会被同步任务改写。
 
+**一份档案可关联多个 (账号, 商品)**：targets 是唯一真相源，存
+[{"account_id": "...", "item_id": "..."}, ...]。account_id/item_id 保留为
+targets[0] 的镜像，用于兼容旧查询与展示。比如「汪苏泷代拍」填一份价目表，
+勾选两个账号上的两个商品即可，两处报价完全一致。
+
+分纸质票/代拍两类：
 - 纸质票：绑定票务模板，价格走微信群实时行情（现有 /api/ask 链路）。
 - 代拍：不查群，价格来自 price_table（按票面 × 开票批次 × 座位类型的价目表）。
 """
@@ -25,14 +31,18 @@ class ItemProfile(Base):
 
     __tablename__ = "xy_item_profiles"
     __table_args__ = (
-        Index("uk_item_profile_account_item", "account_id", "item_id", unique=True),
         Index("idx_item_profile_owner", "owner_id"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True, comment="主键ID")
     owner_id: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, index=True, comment="归属用户ID")
-    account_id: Mapped[str] = mapped_column(String(80), nullable=False, comment="所属闲鱼账号ID")
-    item_id: Mapped[str] = mapped_column(String(80), nullable=False, comment="闲鱼商品ID")
+    # 档案名称（如「汪苏泷代拍」），一份档案可勾选多个商品共用
+    name: Mapped[str] = mapped_column(String(120), default="", comment="档案名称")
+    # 关联的多商品清单：唯一真相源 [{account_id, item_id}, ...]
+    targets: Mapped[list | None] = mapped_column(JSON, comment="关联的账号商品列表")
+    # 下面两列是 targets[0] 的镜像，保留兼容旧查询/展示
+    account_id: Mapped[str] = mapped_column(String(80), nullable=False, default="", comment="首个关联商品账号ID")
+    item_id: Mapped[str] = mapped_column(String(80), nullable=False, default="", comment="首个关联商品ID")
 
     business_type: Mapped[str] = mapped_column(
         String(20), nullable=False, default=TYPE_PAPER, comment="业务类型：paper纸质票/daipai代拍"

@@ -144,6 +144,9 @@ class AIReplyEngine:
     TICKET_FORBIDDEN_WORDS = (
         "成本", "进价", "拿货价", "同行价", "加价", "毛利", "利润", "内部价", "票源",
     )
+    # 代拍专属禁词：老板要求只说「帮抢服务费」，不许说成佣金/后台。
+    # 注意不能禁「本金」——标准话术「票面本金我做链接时一起放进去」里就有。
+    DAIPAI_FORBIDDEN_WORDS = ("佣金", "后台")
     _PRICE_RE = re.compile(
         r"[¥￥]\s*(\d{2,6})"
         r"|(\d{2,6})\s*(?:元|块)"
@@ -273,7 +276,10 @@ class AIReplyEngine:
         if not isinstance(ticket_quote, dict):
             return text, True, ""
 
-        for word in self.TICKET_FORBIDDEN_WORDS:
+        forbidden = list(self.TICKET_FORBIDDEN_WORDS)
+        if ticket_quote.get("_daipai"):
+            forbidden += list(self.DAIPAI_FORBIDDEN_WORDS)
+        for word in forbidden:
             if word in text:
                 fallback = str(ticket_quote.get("reply") or ticket_quote.get("answer") or "").strip()
                 if fallback:

@@ -1,6 +1,7 @@
 """商品档案 API：给 AI 看的商品事实与代拍价目表。
 
-档案与抓取的商品数据解耦，按 account_id + item_id 唯一。
+档案与抓取的商品数据解耦。一份档案可关联多个 (账号, 商品)，targets 是真相源；
+account_id/item_id 保留为 targets[0] 镜像以兼容旧查询。
 两类商品：paper（纸质票，查群）/ daipai（代拍，自带价目表）。
 
 权限：系统设置 item_profile.editable_users 是允许编辑的用户ID列表（JSON数组）；
@@ -22,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_current_active_user, get_db_session
 from common.models import ItemProfile, SystemSetting, User, XYAccount
 from common.schemas.common import ApiResponse
+from common.services.item_profile_service import normalize_targets
 
 router = APIRouter(prefix="/item-profiles")
 
@@ -53,9 +55,12 @@ async def _may_edit(db: AsyncSession, user: User) -> bool:
 
 
 def _data(p: ItemProfile) -> dict:
+    targets = normalize_targets(p.targets, p.account_id, p.item_id)
     return {
         "id": p.id,
         "owner_id": p.owner_id,
+        "name": p.name or "",
+        "targets": targets,
         "account_id": p.account_id,
         "item_id": p.item_id,
         "business_type": p.business_type or "paper",
@@ -76,8 +81,12 @@ def _data(p: ItemProfile) -> dict:
 
 
 class ProfileRequest(BaseModel):
-    account_id: str = Field(min_length=1, max_length=80)
-    item_id: str = Field(min_length=1, max_length=80)
+    id: Optional[int] = None
+    name: str = ""
+    # 一份档案关联多个商品；旧客户端只传 account_id/item_id 也能用
+    targets: list = []
+    account_id: str = ""
+    item_id: str = ""
     business_type: str = Field("paper", description="paper纸质票/daipai代拍")
     template_id: str = ""
     artist: str = ""
@@ -102,6 +111,14 @@ def _normalize_payload(payload: ProfileRequest) -> dict:
         bt = "paper"
     data = payload.model_dump()
     data["business_type"] = bt
+    # 多商品关联：targets 是真相源，镜像列取第一个，兼容旧查询
+    targets = normalize_targets(data.get("targets"), data.get("account_id", ""), data.get("item_id", ""))
+    if not targets:
+        raise ValueError("请至少勾选一个商品")
+    data["targets"] = targets
+    data["account_id"] = targets[0]["account_id"]
+    data["item_id"] = targets[0]["item_id"]
+    data["name"] = str(data.get("name") or "").strip() or str(data.get("artist") or "").strip()
     # show_dates / face_values 允许「12/20,12/24」这类逗号串
     for key in ("show_dates", "face_values"):
         val = data.get(key)
@@ -136,13 +153,18 @@ async def list_profiles(
     current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db_session),
 ):
-    """档案列表，可按账号过滤。"""
-    q = select(ItemProfile)
-    if account_id:
-        q = q.where(ItemProfile.account_id == account_id)
-    q = q.order_by(ItemProfile.id.desc())
+    """档案列表，可按账号过滤（多商品档案命中任一 target 即算）。"""
+    q = select(ItemProfile).order_by(ItemProfile.id.desc())
     rows = (await db.execute(q)).scalars().all()
-    return ApiResponse(success=True, data=[_data(p) for p in rows])
+    out = []
+    for p in rows:
+        if account_id and not any(
+            t["account_id"] == account_id
+            for t in normalize_targets(p.targets, p.account_id, p.item_id)
+        ):
+            continue
+        out.append(_data(p))
+    return ApiResponse(success=True, data=out)
 
 
 @router.get("/permission")
@@ -195,7 +217,10 @@ async def item_options(
         .limit(500)
     )).all()
     profiles = (await db.execute(select(ItemProfile))).scalars().all()
-    pmap = {(p.account_id, p.item_id): p for p in profiles}
+    pmap: dict[tuple[str, str], ItemProfile] = {}
+    for p in profiles:
+        for t in normalize_targets(p.targets, p.account_id, p.item_id):
+            pmap[(t["account_id"], t["item_id"])] = p
     out = []
     for item, acc in rows:
         prof = pmap.get((acc.account_id, item.item_id))
@@ -232,6 +257,39 @@ async def template_options(
         return ApiResponse(success=False, message=f"拉取票务模板失败：{e}")
 
 
+def _find_by_target(rows: list[ItemProfile], account_id: str, item_id: str) -> Optional[ItemProfile]:
+    for p in rows:
+        for t in normalize_targets(p.targets, p.account_id, p.item_id):
+            if t["account_id"] == account_id and t["item_id"] == item_id:
+                return p
+    return None
+
+
+@router.get("/by-id/{profile_id}")
+async def get_profile_by_id(
+    profile_id: int,
+    current_user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db_session),
+):
+    p = (await db.execute(select(ItemProfile).where(ItemProfile.id == profile_id))).scalars().first()
+    return ApiResponse(success=True, data=_data(p) if p else None)
+
+
+@router.delete("/by-id/{profile_id}")
+async def delete_profile_by_id(
+    profile_id: int,
+    current_user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db_session),
+):
+    if not await _may_edit(db, current_user):
+        return ApiResponse(success=False, message="你没有编辑商品档案的权限")
+    p = (await db.execute(select(ItemProfile).where(ItemProfile.id == profile_id))).scalars().first()
+    if p:
+        await db.delete(p)
+        await db.commit()
+    return ApiResponse(success=True, message="已删除")
+
+
 @router.get("/{account_id}/{item_id}")
 async def get_profile(
     account_id: str,
@@ -239,14 +297,9 @@ async def get_profile(
     current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db_session),
 ):
-    p = (await db.execute(
-        select(ItemProfile).where(
-            ItemProfile.account_id == account_id, ItemProfile.item_id == item_id
-        )
-    )).scalars().first()
-    if not p:
-        return ApiResponse(success=True, data=None)
-    return ApiResponse(success=True, data=_data(p))
+    rows = (await db.execute(select(ItemProfile))).scalars().all()
+    p = _find_by_target(rows, account_id, item_id)
+    return ApiResponse(success=True, data=_data(p) if p else None)
 
 
 @router.put("")
@@ -257,15 +310,32 @@ async def save_profile(
 ):
     if not await _may_edit(db, current_user):
         return ApiResponse(success=False, message="你没有编辑商品档案的权限")
-    data = _normalize_payload(payload)
-    p = (await db.execute(
-        select(ItemProfile).where(
-            ItemProfile.account_id == data["account_id"], ItemProfile.item_id == data["item_id"]
-        )
-    )).scalars().first()
+    try:
+        data = _normalize_payload(payload)
+    except ValueError as e:
+        return ApiResponse(success=False, message=str(e))
+
+    rows = (await db.execute(select(ItemProfile))).scalars().all()
+    # 冲突检测：一个商品只能属于一份档案
+    wanted = {(t["account_id"], t["item_id"]) for t in data["targets"]}
+    for p in rows:
+        if payload.id and p.id == payload.id:
+            continue
+        for t in normalize_targets(p.targets, p.account_id, p.item_id):
+            key = (t["account_id"], t["item_id"])
+            if key in wanted:
+                label = (t["account_id"], t["item_id"])
+                return ApiResponse(
+                    success=False,
+                    message=f"商品 {label[1]}（账号 {label[0]}）已属于档案「{p.name or p.id}」，请先修改那份档案",
+                )
+
+    profile_id = int(payload.id) if payload.id else None
+    p = next((x for x in rows if x.id == profile_id), None) if profile_id else None
+    data.pop("id", None)
     if p:
         for key, value in data.items():
-            if key in ("account_id", "item_id", "owner_id"):
+            if key == "owner_id":
                 continue
             setattr(p, key, value)
     else:
@@ -273,7 +343,11 @@ async def save_profile(
         db.add(p)
     await db.commit()
     await db.refresh(p)
-    return ApiResponse(success=True, message="商品档案已保存", data=_data(p))
+    return ApiResponse(
+        success=True,
+        message=f"商品档案已保存（关联 {len(data['targets'])} 个商品）",
+        data=_data(p),
+    )
 
 
 @router.delete("/{account_id}/{item_id}")
@@ -285,11 +359,8 @@ async def delete_profile(
 ):
     if not await _may_edit(db, current_user):
         return ApiResponse(success=False, message="你没有编辑商品档案的权限")
-    p = (await db.execute(
-        select(ItemProfile).where(
-            ItemProfile.account_id == account_id, ItemProfile.item_id == item_id
-        )
-    )).scalars().first()
+    rows = (await db.execute(select(ItemProfile))).scalars().all()
+    p = _find_by_target(rows, account_id, item_id)
     if p:
         await db.delete(p)
         await db.commit()
@@ -340,18 +411,17 @@ async def batch_import_csv(
             })
         except Exception as e:
             errors.append(f"第{idx}行：{e}")
+    existing = (await db.execute(select(ItemProfile))).scalars().all()
     for (acc, item), table in grouped.items():
-        p = (await db.execute(
-            select(ItemProfile).where(
-                ItemProfile.account_id == acc, ItemProfile.item_id == item
-            )
-        )).scalars().first()
+        p = _find_by_target(existing, acc, item)
         if p:
             p.business_type = "daipai"
             p.price_table = table
         else:
+            target = [{"account_id": acc, "item_id": item}]
             db.add(ItemProfile(
-                owner_id=current_user.id, account_id=acc, item_id=item,
+                owner_id=current_user.id, name=acc, targets=target,
+                account_id=acc, item_id=item,
                 business_type="daipai", price_table=table,
             ))
         count += 1

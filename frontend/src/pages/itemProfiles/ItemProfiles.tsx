@@ -1,17 +1,20 @@
 /**
  * 商品档案页：给 AI 看的商品事实与代拍价目表。
  *
- * 与抓取的商品数据解耦：档案不会被闲鱼同步覆盖。
+ * 一份档案可关联多个 (账号, 商品)：比如「汪苏泷代拍」填一份价目表，
+ * 勾选两个账号上的商品即可，两处报价完全一致。
  * 纸质票走微信群实时行情；代拍走本页价目表，不查群。
  */
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import {
   RefreshCw, Plus, Trash2, Save, Upload, Shield, Eye, X, FileDown, BookOpen,
+  Link2, Check,
 } from 'lucide-react'
 import {
-  itemOptions, getProfile, saveProfile, deleteProfile, templateOptions,
-  getPermission, setPermission, batchImportCsv,
-  emptyProfile, type ItemProfile, type ItemOption, type PriceRow, type PermissionInfo,
+  listProfiles, itemOptions, getProfileById, saveProfile, deleteProfileById,
+  templateOptions, getPermission, setPermission, batchImportCsv,
+  emptyProfile, type ItemProfile, type ItemOption, type ProfileTarget,
+  type PriceRow, type PermissionInfo,
 } from '@/api/itemProfiles'
 import { useUIStore } from '@/store/uiStore'
 import { ConfirmModal } from '@/components/common/ConfirmModal'
@@ -23,11 +26,12 @@ const SEATS = ['单机', '二连', '三连', '四连']
 export function ItemProfiles() {
   const { addToast } = useUIStore()
   const [loading, setLoading] = useState(true)
+  const [profiles, setProfiles] = useState<ItemProfile[]>([])
   const [options, setOptions] = useState<ItemOption[]>([])
   const [templates, setTemplates] = useState<Array<{ id: string; name: string }>>([])
   const [search, setSearch] = useState('')
   const [filterType, setFilterType] = useState<'all' | 'paper' | 'daipai'>('all')
-  const [selected, setSelected] = useState<string | null>(null) // account_id|item_id
+  const [selectedId, setSelectedId] = useState<number | null>(null)
   const [form, setForm] = useState<ItemProfile>(emptyProfile())
   const [dirty, setDirty] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -36,13 +40,21 @@ export function ItemProfiles() {
   const [permOpen, setPermOpen] = useState(false)
   const [previewOpen, setPreviewOpen] = useState(false)
   const [previewText, setPreviewText] = useState('')
+  const [pickerOpen, setPickerOpen] = useState(false)
+
+  const optionMap = useMemo(() => {
+    const m = new Map<string, ItemOption>()
+    options.forEach(o => m.set(`${o.account_id}|${o.item_id}`, o))
+    return m
+  }, [options])
 
   const load = async () => {
     setLoading(true)
     try {
-      const [opts, tpls, perm] = await Promise.all([
-        itemOptions(), templateOptions().catch(() => []), getPermission().catch(() => null),
+      const [profs, opts, tpls, perm] = await Promise.all([
+        listProfiles(), itemOptions(), templateOptions().catch(() => []), getPermission().catch(() => null),
       ])
+      setProfiles(profs)
       setOptions(opts)
       setTemplates(tpls)
       setPermInfo(perm)
@@ -55,20 +67,29 @@ export function ItemProfiles() {
 
   useEffect(() => { load() }, [])
 
-  const filtered = options.filter(o => {
+  const filtered = profiles.filter(p => {
     const kw = search.trim().toLowerCase()
-    const okKw = !kw || o.title.toLowerCase().includes(kw) || o.item_id.includes(kw) ||
-      o.account_name.toLowerCase().includes(kw) || (o.profile?.artist || '').toLowerCase().includes(kw)
-    const okType = filterType === 'all' || o.profile?.business_type === filterType
+    const titles = p.targets.map(t => optionMap.get(`${t.account_id}|${t.item_id}`)?.title || t.item_id).join(' ')
+    const okKw = !kw || (p.name || '').toLowerCase().includes(kw) ||
+      (p.artist || '').toLowerCase().includes(kw) || titles.toLowerCase().includes(kw)
+    const okType = filterType === 'all' || p.business_type === filterType
     return okKw && okType
   })
 
-  const openProfile = async (opt: ItemOption) => {
-    const key = `${opt.account_id}|${opt.item_id}`
-    setSelected(key)
-    const p = opt.profile ? await getProfile(opt.account_id, opt.item_id).catch(() => null) : null
-    setForm(p || emptyProfile(opt.account_id, opt.item_id))
+  const openProfile = async (id: number) => {
+    setSelectedId(id)
+    const p = await getProfileById(id).catch(() => null)
+    if (p) {
+      setForm(p)
+      setDirty(false)
+    }
+  }
+
+  const newProfile = () => {
+    setSelectedId(-1) // -1 = 新建，尚未保存
+    setForm(emptyProfile())
     setDirty(false)
+    setPickerOpen(true)
   }
 
   const update = <K extends keyof ItemProfile>(key: K, value: ItemProfile[K]) => {
@@ -76,17 +97,33 @@ export function ItemProfiles() {
     setDirty(true)
   }
 
+  const handleTargets = (targets: ProfileTarget[]) => {
+    const first = targets[0] || { account_id: '', item_id: '' }
+    setForm(prev => ({
+      ...prev,
+      targets,
+      account_id: first.account_id,
+      item_id: first.item_id,
+      name: prev.name || (targets.length === 1
+        ? (optionMap.get(`${first.account_id}|${first.item_id}`)?.title || '') : ''),
+    }))
+    setDirty(true)
+    setPickerOpen(false)
+  }
+
   const handleSave = async () => {
-    if (!form.account_id || !form.item_id) {
-      addToast({ type: 'error', message: '请先选择一个商品' })
+    if (!form.targets.length) {
+      addToast({ type: 'error', message: '请先勾选至少一个商品' })
+      setPickerOpen(true)
       return
     }
     setSaving(true)
     try {
       const saved = await saveProfile(form)
       setForm(saved)
+      setSelectedId(saved.id ?? -1)
       setDirty(false)
-      addToast({ type: 'success', message: '商品档案已保存' })
+      addToast({ type: 'success', message: `档案已保存（关联 ${saved.targets.length} 个商品）` })
       await load()
     } catch (e) {
       addToast({ type: 'error', message: getApiErrorMessage(e, '操作失败') })
@@ -96,10 +133,10 @@ export function ItemProfiles() {
   }
 
   const handleDelete = async () => {
-    if (!deleteTarget) return
+    if (!deleteTarget?.id) return
     try {
-      await deleteProfile(deleteTarget.account_id, deleteTarget.item_id)
-      setSelected(null)
+      await deleteProfileById(deleteTarget.id)
+      setSelectedId(null)
       setForm(emptyProfile())
       setDeleteTarget(null)
       addToast({ type: 'success', message: '已删除档案' })
@@ -173,7 +210,7 @@ export function ItemProfiles() {
   }
 
   const isDaipai = form.business_type === 'daipai'
-  const configuredCount = options.filter(o => o.profile).length
+  const linkedCount = profiles.reduce((n, p) => n + p.targets.length, 0)
 
   return (
     <div style={{ padding: '20px 24px', maxWidth: 1280 }}>
@@ -181,10 +218,11 @@ export function ItemProfiles() {
         <div>
           <h1 style={{ fontSize: 20, fontWeight: 600, margin: 0 }}>商品档案</h1>
           <p style={{ fontSize: 13, color: 'var(--text-secondary)', margin: '4px 0 0' }}>
-            给 AI 看的商品事实，不进商品详情、不会被闲鱼同步覆盖。已配置 {configuredCount} / {options.length} 个商品。
+            共 {profiles.length} 份档案，覆盖 {linkedCount} 个商品。一份档案可勾选多个账号的商品共用。
           </p>
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
+          <button onClick={newProfile}><Plus size={14} /> 新建档案</button>
           <button onClick={() => setPermOpen(true)}><Shield size={14} /> 编辑权限</button>
           <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '6px 12px', border: '1px solid var(--border)', borderRadius: 6, cursor: 'pointer' }}>
             <Upload size={14} /> 批量导入 CSV
@@ -198,11 +236,11 @@ export function ItemProfiles() {
       </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: '340px 1fr', gap: 16, alignItems: 'start' }}>
-        {/* 左：商品列表 */}
+        {/* 左：档案列表 */}
         <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 12 }}>
           <input
             value={search} onChange={e => setSearch(e.target.value)}
-            placeholder="搜商品标题 / ID / 艺人"
+            placeholder="搜档案名 / 艺人 / 关联商品"
             style={{ width: '100%', padding: '8px 10px', marginBottom: 8, boxSizing: 'border-box' }}
           />
           <div style={{ display: 'flex', gap: 4, marginBottom: 8 }}>
@@ -215,24 +253,23 @@ export function ItemProfiles() {
           </div>
           <div style={{ maxHeight: 640, overflowY: 'auto' }}>
             {loading && <div style={{ padding: 16, color: 'var(--text-secondary)' }}>加载中…</div>}
-            {!loading && filtered.length === 0 && <div style={{ padding: 16, color: 'var(--text-secondary)' }}>没有商品</div>}
-            {filtered.map(o => {
-              const key = `${o.account_id}|${o.item_id}`
+            {!loading && filtered.length === 0 && <div style={{ padding: 16, color: 'var(--text-secondary)' }}>还没有档案，点「新建档案」开始</div>}
+            {filtered.map(p => {
+              const active = selectedId === p.id
               return (
-                <div key={key} onClick={() => openProfile(o)}
+                <div key={p.id} onClick={() => openProfile(p.id!)}
                   style={{ padding: '8px 10px', borderRadius: 6, cursor: 'pointer', marginBottom: 4,
-                    background: selected === key ? 'var(--primary-bg)' : 'transparent',
-                    border: '1px solid ' + (selected === key ? 'var(--primary)' : 'transparent') }}>
+                    background: active ? 'var(--primary-bg)' : 'transparent',
+                    border: '1px solid ' + (active ? 'var(--primary)' : 'transparent') }}>
                   <div style={{ fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {o.title || '（无标题）'}
+                    {p.name || p.artist || '未命名档案'}
                   </div>
                   <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
-                    {o.account_name} · {o.item_id}
-                    {o.profile && (
-                      <span style={{ marginLeft: 6, color: o.profile.business_type === 'daipai' ? '#d97706' : '#2563eb' }}>
-                        {o.profile.business_type === 'daipai' ? '代拍' : '纸质票'}
-                      </span>
-                    )}
+                    <Link2 size={11} style={{ verticalAlign: -1, marginRight: 3 }} />
+                    {p.targets.length} 个商品
+                    <span style={{ marginLeft: 6, color: p.business_type === 'daipai' ? '#d97706' : '#2563eb' }}>
+                      {p.business_type === 'daipai' ? '代拍' : '纸质票'}
+                    </span>
                   </div>
                 </div>
               )
@@ -242,19 +279,23 @@ export function ItemProfiles() {
 
         {/* 右：配置表单 */}
         <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 20 }}>
-          {!selected ? (
+          {selectedId === null ? (
             <div style={{ padding: 60, textAlign: 'center', color: 'var(--text-secondary)' }}>
               <BookOpen size={40} style={{ opacity: 0.4, marginBottom: 12 }} />
-              <div>从左边选一个商品开始配置</div>
+              <div>从左边选一份档案，或点「新建档案」</div>
               <div style={{ fontSize: 12, marginTop: 8 }}>档案只给 AI 看，不会影响商品在闲鱼上的展示</div>
             </div>
           ) : (
             <>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-                <div>
-                  <h2 style={{ fontSize: 16, margin: 0 }}>{form.artist || '未命名档案'}</h2>
-                  <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                    {options.find(o => `${o.account_id}|${o.item_id}` === selected)?.title} · {form.item_id}
+                <div style={{ flex: 1 }}>
+                  <input
+                    value={form.name} onChange={e => update('name', e.target.value)}
+                    placeholder="档案名称，如：汪苏泷代拍"
+                    style={{ fontSize: 16, fontWeight: 600, border: 'none', background: 'transparent', padding: 0, width: '100%' }}
+                  />
+                  <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4 }}>
+                    关联 {form.targets.length} 个商品 · 改一份，所有勾选的商品都生效
                   </div>
                 </div>
                 <div style={{ display: 'flex', gap: 8 }}>
@@ -262,6 +303,27 @@ export function ItemProfiles() {
                   {form.id && <button onClick={() => setDeleteTarget(form)}><Trash2 size={14} /> 删除</button>}
                 </div>
               </div>
+
+              <Section title="关联商品（可多选，同一份档案共用规则）">
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
+                  {form.targets.map(t => {
+                    const o = optionMap.get(`${t.account_id}|${t.item_id}`)
+                    return (
+                      <span key={`${t.account_id}|${t.item_id}`} style={{
+                        display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12,
+                        padding: '4px 8px', borderRadius: 12, background: 'var(--primary-bg)',
+                      }}>
+                        {o?.title || t.item_id}
+                        <span style={{ color: 'var(--text-secondary)' }}>({o?.account_name || t.account_id})</span>
+                        <button onClick={() => handleTargets(form.targets.filter(x => x !== t))} title="移除"
+                          style={{ padding: 0, border: 'none', background: 'transparent' }}><X size={11} /></button>
+                      </span>
+                    )
+                  })}
+                  {!form.targets.length && <span style={{ fontSize: 12, color: '#dc2626' }}>尚未勾选商品</span>}
+                </div>
+                <button onClick={() => setPickerOpen(true)}><Link2 size={14} /> {form.targets.length ? '修改勾选' : '勾选商品'}</button>
+              </Section>
 
               <Section title="业务类型">
                 <div style={{ display: 'flex', gap: 8 }}>
@@ -357,7 +419,8 @@ export function ItemProfiles() {
       </div>
 
       {deleteTarget && (
-        <ConfirmModal isOpen title="删除档案" message={`确定删除「${deleteTarget.artist || deleteTarget.item_id}」的档案吗？`}
+        <ConfirmModal isOpen title="删除档案"
+          message={`确定删除「${deleteTarget.name || deleteTarget.artist || deleteTarget.item_id}」吗？其关联的 ${deleteTarget.targets.length} 个商品都会失去这份档案。`}
           onConfirm={handleDelete} onCancel={() => setDeleteTarget(null)} />
       )}
 
@@ -383,6 +446,99 @@ export function ItemProfiles() {
           ))}
         </Modal>
       )}
+
+      {pickerOpen && (
+        <TargetPicker
+          options={options}
+          profiles={profiles}
+          currentProfileId={form.id}
+          initial={form.targets}
+          onConfirm={handleTargets}
+          onClose={() => setPickerOpen(false)}
+        />
+      )}
+    </div>
+  )
+}
+
+/** 商品多选弹窗：一个商品只能属于一份档案，已被别家占用的禁用 */
+function TargetPicker({ options, profiles, currentProfileId, initial, onConfirm, onClose }: {
+  options: ItemOption[]
+  profiles: ItemProfile[]
+  currentProfileId?: number
+  initial: ProfileTarget[]
+  onConfirm: (targets: ProfileTarget[]) => void
+  onClose: () => void
+}) {
+  const [search, setSearch] = useState('')
+  const [picked, setPicked] = useState<Set<string>>(
+    () => new Set(initial.map(t => `${t.account_id}|${t.item_id}`))
+  )
+  const ownerMap = new Map<string, string>()
+  profiles.forEach(p => {
+    if (p.id === currentProfileId) return
+    p.targets.forEach(t => ownerMap.set(`${t.account_id}|${t.item_id}`, p.name || String(p.id)))
+  })
+  const list = options.filter(o => {
+    const kw = search.trim().toLowerCase()
+    return !kw || o.title.toLowerCase().includes(kw) || o.item_id.includes(kw) ||
+      o.account_name.toLowerCase().includes(kw)
+  })
+  const toggle = (key: string) => {
+    if (ownerMap.has(key)) return
+    setPicked(prev => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
+  const confirm = () => {
+    const targets = options
+      .filter(o => picked.has(`${o.account_id}|${o.item_id}`))
+      .map(o => ({ account_id: o.account_id, item_id: o.item_id }))
+    onConfirm(targets)
+  }
+  return (
+    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }} onClick={onClose}>
+      <div style={{ background: 'var(--bg-primary)', borderRadius: 10, padding: 24, width: 'min(720px, 92vw)', maxHeight: '85vh', display: 'flex', flexDirection: 'column' }} onClick={e => e.stopPropagation()}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+          <h2 style={{ fontSize: 16, margin: 0 }}>勾选关联商品（可多选）</h2>
+          <button onClick={onClose}><X size={16} /></button>
+        </div>
+        <p style={{ fontSize: 12, color: 'var(--text-secondary)', margin: '0 0 10px' }}>
+          已选 {picked.size} 个。灰色项已被其它档案占用，需先到那份档案里移除。
+        </p>
+        <input value={search} onChange={e => setSearch(e.target.value)} placeholder="搜商品标题 / ID / 账号"
+          style={{ padding: '8px 10px', marginBottom: 8, boxSizing: 'border-box' }} />
+        <div style={{ flex: 1, overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 6 }}>
+          {list.map(o => {
+            const key = `${o.account_id}|${o.item_id}`
+            const owner = ownerMap.get(key)
+            return (
+              <label key={key} onClick={() => toggle(key)} style={{
+                display: 'flex', alignItems: 'center', gap: 10, padding: '8px 10px', cursor: owner ? 'not-allowed' : 'pointer',
+                opacity: owner ? 0.45 : 1, borderBottom: '1px solid var(--border)',
+              }}>
+                <input type="checkbox" checked={picked.has(key)} disabled={!!owner} onChange={() => {}} />
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{o.title || '（无标题）'}</div>
+                  <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{o.account_name} · {o.item_id}</div>
+                </div>
+                {owner && <span style={{ fontSize: 11, color: '#dc2626' }}>已在「{owner}」</span>}
+                {picked.has(key) && !owner && <Check size={14} color="var(--primary)" />}
+              </label>
+            )
+          })}
+          {!list.length && <div style={{ padding: 16, color: 'var(--text-secondary)', fontSize: 13 }}>没有匹配商品</div>}
+        </div>
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 14 }}>
+          <button onClick={onClose}>取消</button>
+          <button onClick={confirm} style={{ background: 'var(--primary)', color: '#fff' }}>
+            <Check size={14} /> 确定（{picked.size}）
+          </button>
+        </div>
+      </div>
     </div>
   )
 }

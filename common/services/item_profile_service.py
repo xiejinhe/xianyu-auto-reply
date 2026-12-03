@@ -29,21 +29,48 @@ _NUM_RE = re.compile(r"(?<!\d)(\d{3,4})(?!\d)")
 _RANGE_RE = re.compile(r"(\d{2,6})\s*[-~～—至到]\s*(\d{2,6})")
 
 
+def normalize_targets(value: Any, fallback_account: str = "", fallback_item: str = "") -> List[Dict[str, str]]:
+    """把 targets 规整成 [{account_id, item_id}, ...]，去重保序。
+
+    旧档案没有 targets 时，用 account_id/item_id 镜像兜底。
+    """
+    raw = value if isinstance(value, list) else []
+    if not raw and fallback_account and fallback_item:
+        raw = [{"account_id": fallback_account, "item_id": fallback_item}]
+    out: List[Dict[str, str]] = []
+    seen = set()
+    for row in raw:
+        if not isinstance(row, dict):
+            continue
+        acc = str(row.get("account_id") or "").strip()
+        item = str(row.get("item_id") or "").strip()
+        if not acc or not item or (acc, item) in seen:
+            continue
+        seen.add((acc, item))
+        out.append({"account_id": acc, "item_id": item})
+    return out
+
+
 async def load_item_profile(
     session: AsyncSession, account_id: str, item_id: str
 ) -> Optional[ItemProfile]:
-    """读启用中的商品档案；没配或禁用返回 None。"""
+    """按 (账号, 商品) 反查启用中的档案。
+
+    一份档案可关联多商品：优先从 targets 命中；旧档案 targets 为空时
+    回退到 account_id/item_id 镜像列。没配或禁用返回 None。
+    """
     if not account_id or not item_id:
         return None
     try:
-        row = (await session.execute(
-            select(ItemProfile).where(
-                ItemProfile.account_id == str(account_id),
-                ItemProfile.item_id == str(item_id),
-                ItemProfile.enabled.is_(True),
-            )
-        )).scalars().first()
-        return row
+        rows = (await session.execute(
+            select(ItemProfile).where(ItemProfile.enabled.is_(True))
+        )).scalars().all()
+        acc, item = str(account_id), str(item_id)
+        for p in rows:
+            targets = normalize_targets(p.targets, p.account_id, p.item_id)
+            if any(t["account_id"] == acc and t["item_id"] == item for t in targets):
+                return p
+        return None
     except Exception:
         return None
 
@@ -53,6 +80,8 @@ def profile_to_dict(p: Optional[ItemProfile]) -> Optional[Dict[str, Any]]:
         return None
     return {
         "id": p.id,
+        "name": p.name or "",
+        "targets": normalize_targets(p.targets, p.account_id, p.item_id),
         "business_type": p.business_type or "paper",
         "template_id": p.template_id or "",
         "artist": p.artist or "",

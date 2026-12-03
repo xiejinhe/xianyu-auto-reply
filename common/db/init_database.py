@@ -2006,8 +2006,10 @@ class DatabaseInitializer:
             CREATE TABLE IF NOT EXISTS xy_item_profiles (
                 id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '主键ID',
                 owner_id BIGINT NOT NULL DEFAULT 0 COMMENT '归属用户ID',
-                account_id VARCHAR(80) NOT NULL COMMENT '所属闲鱼账号ID',
-                item_id VARCHAR(80) NOT NULL COMMENT '闲鱼商品ID',
+                name VARCHAR(120) DEFAULT '' COMMENT '档案名称，一份档案可关联多个商品',
+                targets JSON DEFAULT NULL COMMENT '关联的账号商品列表 [{account_id,item_id}]',
+                account_id VARCHAR(80) NOT NULL DEFAULT '' COMMENT '首个关联商品账号ID（targets镜像）',
+                item_id VARCHAR(80) NOT NULL DEFAULT '' COMMENT '首个关联商品ID（targets镜像）',
                 business_type VARCHAR(20) NOT NULL DEFAULT 'paper' COMMENT '业务类型：paper纸质票/daipai代拍',
                 template_id VARCHAR(80) DEFAULT '' COMMENT '绑定的票务模板ID',
                 artist VARCHAR(120) DEFAULT '' COMMENT '艺人/演出名',
@@ -2022,7 +2024,6 @@ class DatabaseInitializer:
                 enabled TINYINT(1) NOT NULL DEFAULT 1 COMMENT '是否启用',
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
                 updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
-                UNIQUE KEY uk_item_profile_account_item (account_id, item_id),
                 INDEX idx_item_profile_owner (owner_id)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='商品档案表';
         """,
@@ -2030,6 +2031,10 @@ class DatabaseInitializer:
     
     # 字段迁移定义：表名 -> [(字段名, 字段定义, 在哪个字段后面)]
     COLUMN_MIGRATIONS = {
+        "xy_item_profiles": [
+            ("name", "VARCHAR(120) DEFAULT '' COMMENT '档案名称，一份档案可关联多个商品'", "owner_id"),
+            ("targets", "JSON DEFAULT NULL COMMENT '关联的账号商品列表 [{account_id,item_id}]'", "name"),
+        ],
         "xy_keyword_rules": [
             ("location_name", "VARCHAR(255) DEFAULT NULL COMMENT '站外联系方式定位名称'", "image_url"),
             ("location_longitude", "VARCHAR(32) DEFAULT NULL COMMENT '站外联系方式经度'", "location_name"),
@@ -2376,6 +2381,22 @@ class DatabaseInitializer:
         logger.info("检查字段迁移...")
         
         async with ddl_connection() as conn:
+            # 商品档案改为「一份档案多商品」：唯一键会阻止同一档案关联多个商品，需移除。
+            try:
+                idx = await conn.execute(text("""
+                    SELECT COUNT(*) FROM information_schema.STATISTICS
+                    WHERE TABLE_SCHEMA = DATABASE()
+                      AND TABLE_NAME = 'xy_item_profiles'
+                      AND INDEX_NAME = 'uk_item_profile_account_item'
+                """))
+                if idx.scalar() > 0:
+                    await conn.execute(text(
+                        "ALTER TABLE xy_item_profiles DROP INDEX uk_item_profile_account_item"
+                    ))
+                    logger.info("✓ xy_item_profiles: 已移除旧唯一键（支持一份档案多商品）")
+            except Exception as e:
+                logger.warning(f"✗ xy_item_profiles 移除唯一键失败: {describe_ddl_error(e)}")
+
             for table_name, columns in self.COLUMN_MIGRATIONS.items():
                 for col_name, col_def, after_col in columns:
                     try:

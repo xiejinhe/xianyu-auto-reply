@@ -2,8 +2,15 @@ import { get, post, put, del } from '@/utils/request'
 
 const PREFIX = '/api/v1/item-profiles'
 
+export interface ProfileTarget {
+  account_id: string
+  item_id: string
+}
+
 export interface ItemProfile {
   id?: number
+  name: string
+  targets: ProfileTarget[]
   account_id: string
   item_id: string
   business_type: 'paper' | 'daipai'
@@ -36,6 +43,9 @@ export interface ItemOption {
   profile: ItemProfile | null
 }
 
+/** 档案列表项由后端 listProfiles 直接给出 */
+export type ProfileListItem = ItemProfile
+
 interface ApiResult<T> {
   success: boolean
   message?: string
@@ -43,6 +53,8 @@ interface ApiResult<T> {
 }
 
 export const emptyProfile = (accountId = '', itemId = ''): ItemProfile => ({
+  name: '',
+  targets: accountId && itemId ? [{ account_id: accountId, item_id: itemId }] : [],
   account_id: accountId,
   item_id: itemId,
   business_type: 'paper',
@@ -74,12 +86,24 @@ export async function getProfile(accountId: string, itemId: string): Promise<Ite
   return r.data ?? null
 }
 
+export async function getProfileById(id: number): Promise<ItemProfile | null> {
+  const r = await get<ApiResult<ItemProfile | null>>(`${PREFIX}/by-id/${id}`)
+  return r.data ?? null
+}
+
 export async function saveProfile(p: ItemProfile): Promise<ItemProfile> {
   const r = await put<ApiResult<ItemProfile>>(PREFIX, p)
   if (!r.success) throw new Error(r.message || '保存失败')
   return r.data!
 }
 
+/** 按档案ID删除（一份档案可能关联多个商品） */
+export async function deleteProfileById(id: number): Promise<void> {
+  const r = await del<ApiResult<null>>(`${PREFIX}/by-id/${id}`)
+  if (!r.success) throw new Error(r.message || '删除失败')
+}
+
+/** 兼容旧入口：按商品反查后删除整份档案 */
 export async function deleteProfile(accountId: string, itemId: string): Promise<void> {
   const r = await del<ApiResult<null>>(`${PREFIX}/${encodeURIComponent(accountId)}/${encodeURIComponent(itemId)}`)
   if (!r.success) throw new Error(r.message || '删除失败')
