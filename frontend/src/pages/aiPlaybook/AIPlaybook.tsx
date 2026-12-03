@@ -78,7 +78,10 @@ export function AIPlaybook() {
     getAccountDetails()
       .then((rows: any) => {
         const list = Array.isArray(rows) ? rows : rows?.data || []
-        const mapped = list.map((a: any) => ({ id: a.id, name: a.remark || a.display_name || a.id }))
+        const mapped = list.map((a: any) => {
+          const label = a.note || a.remark || a.display_name || ''
+          return { id: a.id, name: label ? `${label}（${a.id}）` : a.id }
+        })
         setAccounts(mapped)
         if (mapped.length) setAccountId((prev) => prev || mapped[0].id)
       })
@@ -226,6 +229,11 @@ export function AIPlaybook() {
 
   return (
     <div className="space-y-4">
+      <div className="rounded-lg border border-blue-200 dark:border-blue-900/50 bg-blue-50/70 dark:bg-blue-950/20 px-3 py-2 text-xs text-blue-800 dark:text-blue-200">
+        票面常识、话术底线这些所有账号共用的规则，请到{' '}
+        <a href="/ai-global" className="font-semibold underline">AI 总控</a>{' '}
+        里改一次；这里只调整当前账号自己的细节。
+      </div>
       {/* 顶部 */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 dark:border-slate-700 dark:bg-slate-900">
         <div className="flex items-center gap-3">

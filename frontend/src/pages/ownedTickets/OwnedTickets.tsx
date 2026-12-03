@@ -139,7 +139,7 @@ export function OwnedTickets() {
 
   const accountOptions = [
     { value: '', label: '全部账号' },
-    ...accounts.map((a) => ({ value: a.id, label: a.remark || a.id })),
+    ...accounts.map((a) => ({ value: a.id, label: a.remark ? `${a.remark}（${a.id}）` : a.id })),
   ]
 
   return (

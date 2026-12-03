@@ -256,6 +256,7 @@ export function Accounts() {
   const [aiMaxBargainRounds, setAiMaxBargainRounds] = useState(3)
   const [aiCustomPrompts, setAiCustomPrompts] = useState('')
   const [aiPersona, setAiPersona] = useState('')
+  const [aiAccountNotes, setAiAccountNotes] = useState('')
   const [aiChatMode, setAiChatMode] = useState<'off' | 'quote_only' | 'quote_guide' | 'full'>('quote_guide')
   const [aiTimeRangeStart, setAiTimeRangeStart] = useState('')
   const [aiTimeRangeEnd, setAiTimeRangeEnd] = useState('')
@@ -1513,6 +1514,7 @@ export function Accounts() {
       setAiMaxBargainRounds(settings.max_bargain_rounds ?? 3)
       setAiCustomPrompts(settings.custom_prompts ?? '')
       setAiPersona(settings.ai_persona ?? '')
+      setAiAccountNotes((settings as any).ai_account_notes ?? '')
       setAiChatMode(((settings.ai_chat_mode as 'off' | 'quote_only' | 'quote_guide' | 'full') || 'quote_guide'))
       setAiTrainMessages([])
       setAiTrainInput('')
@@ -1555,12 +1557,8 @@ export function Accounts() {
     findAIProviderPreset(aiProviderType, aiApiUrl) || AI_PROVIDER_PRESETS.find(p => p.key === 'custom')
 
   // 切换AI服务商类型时，自动联动默认API地址（如果当前地址为空或仍是其他服务商默认地址）
-  const getCurrentAIConfigMissingItems = () => getAIConfigMissingItems({
-    provider_type: aiProviderType,
-    base_url: aiApiUrl,
-    api_key: aiApiKey,
-    model_name: aiModelName,
-  })
+  // Key/地址/模型统一由「AI 总控」提供；账号这里不再强制填 Key
+  const getCurrentAIConfigMissingItems = () => []
 
   const handleToggleAIEnabledInModal = () => {
     if (aiEnabled) {
@@ -1641,6 +1639,7 @@ export function Accounts() {
         max_bargain_rounds: aiMaxBargainRounds,
         custom_prompts: aiCustomPrompts,
         ai_persona: aiPersona,
+        ai_account_notes: aiAccountNotes,
         ai_chat_mode: aiChatMode,
         ai_time_range_start: aiTimeRangeStart,
         ai_time_range_end: aiTimeRangeEnd,
@@ -1688,6 +1687,7 @@ export function Accounts() {
         max_bargain_rounds: aiMaxBargainRounds,
         custom_prompts: aiCustomPrompts,
         ai_persona: aiPersona,
+        ai_account_notes: aiAccountNotes,
         ai_chat_mode: aiChatMode,
         ai_time_range_start: aiTimeRangeStart,
         ai_time_range_end: aiTimeRangeEnd,
@@ -3823,10 +3823,19 @@ export function Accounts() {
                     <label className="input-label">账号</label>
                     <input
                       type="text"
-                      value={aiSettingsAccount.id}
+                      value={aiSettingsAccount.note
+                        ? `${aiSettingsAccount.note}（${aiSettingsAccount.id}）`
+                        : aiSettingsAccount.id}
                       disabled
                       className="input-ios bg-slate-100 dark:bg-slate-700"
                     />
+                  </div>
+
+                  <div className="rounded-lg border border-blue-200 dark:border-blue-900/50 bg-blue-50/70 dark:bg-blue-950/20 px-3 py-2.5">
+                    <p className="text-xs text-blue-900 dark:text-blue-200 font-medium">Key、模型和总规则已统一到「AI 总控」</p>
+                    <p className="text-[11px] text-blue-800/75 dark:text-blue-300/75 mt-1 leading-relaxed">
+                      这里只需要管这个账号自己：开不开 AI、介入多深、什么时候开、有没有特殊交代。下面原来的 API 配置只有全局还没配时才用得上。
+                    </p>
                   </div>
 
                   {/* AI开关 */}
@@ -4195,6 +4204,24 @@ export function Accounts() {
                     <p className="text-[11px] text-slate-400 dark:text-slate-500">
                       想完全不接 AI、只发模板：这里选「AI 关停」，账号档位选「只自动报价」。
                     </p>
+                  </div>
+
+                  {/* 本账号补充规则 */}
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-700 p-3 space-y-2">
+                    <div>
+                      <p className="text-sm font-medium text-slate-800 dark:text-slate-200">本账号补充规则</p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                        只对这个账号生效，用来写跟别的账号不一样的地方；没有就留空
+                      </p>
+                    </div>
+                    <textarea
+                      value={aiAccountNotes}
+                      onChange={(e) => setAiAccountNotes(e.target.value)}
+                      rows={3}
+                      maxLength={2000}
+                      className="input-ios w-full resize-y text-xs leading-relaxed"
+                      placeholder="例如：这个账号只卖内场，客户问看台就如实说没有"
+                    />
                   </div>
 
                   {/* 客服人设 + 对话式训练 */}

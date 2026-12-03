@@ -1,0 +1,282 @@
+/**
+ * AI 总控：一个 Key、一份总规则，所有闲鱼账号共用。
+ * 账号页只留开关、介入档位、补充规则和时间段。
+ */
+import { useEffect, useRef, useState } from 'react'
+import { Bot, Check, FileText, KeyRound, Loader2, Save, Send, Sparkles, Upload } from 'lucide-react'
+import {
+  chatGlobalRules, getGlobalAI, listGlobalModels, saveGlobalAI, uploadGlobalRules,
+  type GlobalAIConfig,
+} from '@/api/aiGlobal'
+import { useUIStore } from '@/store/uiStore'
+
+const PROVIDERS = [
+  { value: 'deepseek', label: 'DeepSeek' },
+  { value: 'openai_compatible', label: 'OpenAI 兼容接口' },
+  { value: 'dashscope', label: '阿里百炼' },
+  { value: 'anthropic', label: 'Anthropic' },
+  { value: 'gemini', label: 'Gemini' },
+]
+
+const TEACH_EXAMPLES = [
+  '我们家票面主要有1688、988、788，还有内场和看台，客户问有哪些票面你就照这个说',
+  '客户问价先报到手价，票面数字只是面值，千万别当价格发出去',
+  '别老催客户下单，报完价就等他自己问',
+]
+
+interface Turn {
+  role: 'user' | 'assistant'
+  content: string
+  suggested?: string
+}
+
+export function AIGlobal() {
+  const { addToast } = useUIStore()
+  const [cfg, setCfg] = useState<GlobalAIConfig | null>(null)
+  const [enabled, setEnabled] = useState(true)
+  const [provider, setProvider] = useState('deepseek')
+  const [baseUrl, setBaseUrl] = useState('')
+  const [model, setModel] = useState('')
+  const [apiKey, setApiKey] = useState('')
+  const [rules, setRules] = useState('')
+  const [models, setModels] = useState<string[]>([])
+  const [saving, setSaving] = useState(false)
+  const [uploading, setUploading] = useState(false)
+  const [turns, setTurns] = useState<Turn[]>([])
+  const [input, setInput] = useState('')
+  const [sending, setSending] = useState(false)
+  const [suggested, setSuggested] = useState('')
+  const fileRef = useRef<HTMLInputElement>(null)
+  const chatEndRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    getGlobalAI()
+      .then((data) => {
+        setCfg(data)
+        setEnabled(data.enabled)
+        setProvider(data.provider_type)
+        setBaseUrl(data.base_url)
+        setModel(data.model_name)
+        setRules(data.rules)
+      })
+      .catch((err) => addToast({ type: 'error', message: err?.message || '读取失败' }))
+  }, [addToast])
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+  }, [turns])
+
+  const handleSave = async () => {
+    setSaving(true)
+    try {
+      const message = await saveGlobalAI({
+        enabled, provider_type: provider, base_url: baseUrl, model_name: model,
+        api_key: apiKey, rules,
+      })
+      setApiKey('')
+      const fresh = await getGlobalAI()
+      setCfg(fresh)
+      addToast({ type: 'success', message })
+    } catch (err: any) {
+      addToast({ type: 'error', message: err?.message || '保存失败' })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleUpload = async (file?: File) => {
+    if (!file) return
+    setUploading(true)
+    try {
+      const data = await uploadGlobalRules(file)
+      setRules(data.rules)
+      addToast({ type: 'success', message: `已读取《${data.filename}》，点保存后全账号生效` })
+    } catch (err: any) {
+      addToast({ type: 'error', message: err?.message || '上传失败' })
+    } finally {
+      setUploading(false)
+      if (fileRef.current) fileRef.current.value = ''
+    }
+  }
+
+  const handleModels = async () => {
+    try {
+      const list = await listGlobalModels()
+      setModels(list)
+      addToast({ type: 'success', message: `拉到 ${list.length} 个模型` })
+    } catch (err: any) {
+      addToast({ type: 'error', message: err?.message || '拉取失败' })
+    }
+  }
+
+  const send = async (text: string) => {
+    const question = (text || input).trim()
+    if (!question || sending) return
+    const history: Turn[] = [...turns, { role: 'user', content: question }]
+    setTurns(history)
+    setInput('')
+    setSuggested('')
+    setSending(true)
+    try {
+      const res = await chatGlobalRules(
+        rules,
+        history.slice(-30).map((t) => ({ role: t.role, content: t.content })),
+      )
+      setTurns((prev) => [...prev, { role: 'assistant', content: res.reply, suggested: res.rules }])
+      setSuggested(res.rules)
+    } catch (err: any) {
+      addToast({ type: 'error', message: err?.message || 'AI 没回话' })
+    } finally {
+      setSending(false)
+    }
+  }
+
+  return (
+    <div className="space-y-5 p-6 max-w-6xl mx-auto">
+      <div className="rounded-xl border border-blue-200 dark:border-blue-900/50 bg-blue-50/60 dark:bg-blue-950/20 p-4">
+        <div className="flex items-center gap-2 text-blue-900 dark:text-blue-200">
+          <Sparkles className="w-4 h-4" />
+          <h2 className="text-sm font-semibold">AI 总控 · 一份 Key，一套规则，所有账号共用</h2>
+        </div>
+        <p className="text-xs text-blue-800/80 dark:text-blue-300/80 mt-1.5 leading-relaxed">
+          在这里改一次，樱花飞舞、保证有票和以后新加的账号全都跟着变。账号页面只留开关、介入档位、补充规则和回复时间段。
+          Key 和规则都存在项目里，换模型、换服务器不用重新教一遍。票面数字只是面值，售价永远只认票务系统算出来的那个数。
+        </p>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <section className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/40 p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-amber-500" /> AI 连接
+            </h3>
+            <button
+              type="button"
+              onClick={() => setEnabled((v) => !v)}
+              className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${enabled ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-600'}`}
+              aria-label="全局 AI 开关"
+            >
+              <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${enabled ? 'translate-x-6' : 'translate-x-1'}`} />
+            </button>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-slate-600 dark:text-slate-300">服务商</label>
+            <select value={provider} onChange={(e) => setProvider(e.target.value)} className="input-ios w-full">
+              {PROVIDERS.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
+            </select>
+          </div>
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-slate-600 dark:text-slate-300">接口地址</label>
+            <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} className="input-ios w-full" placeholder="https://api.deepseek.com/v1" />
+          </div>
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-medium text-slate-600 dark:text-slate-300">模型</label>
+              <button type="button" onClick={handleModels} className="text-xs text-blue-500 hover:text-blue-600">拉取模型列表</button>
+            </div>
+            <input value={model} onChange={(e) => setModel(e.target.value)} list="ai-global-models" className="input-ios w-full" placeholder="deepseek-chat" />
+            <datalist id="ai-global-models">
+              {models.map((m) => <option key={m} value={m} />)}
+            </datalist>
+          </div>
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-slate-600 dark:text-slate-300">API Key</label>
+            <input
+              type="password"
+              value={apiKey}
+              onChange={(e) => setApiKey(e.target.value)}
+              className="input-ios w-full"
+              placeholder={cfg?.has_api_key ? `已配置：${cfg.api_key_masked}，留空表示不修改` : 'sk-...'}
+            />
+            <p className="text-[11px] text-slate-400">只在总控填这一次；留空保存不会覆盖原来的 Key。</p>
+          </div>
+        </section>
+
+        <section className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/40 p-5 space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-2">
+              <FileText className="w-4 h-4 text-emerald-500" /> 全局总规则
+            </h3>
+            <span className="text-[11px] text-slate-400">{cfg?.rules_filename || (rules ? '页面录入' : '还没配置')}</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <input ref={fileRef} type="file" accept=".docx" className="hidden" onChange={(e) => handleUpload(e.target.files?.[0])} />
+            <button
+              type="button"
+              onClick={() => fileRef.current?.click()}
+              disabled={uploading}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-600 px-3 py-1.5 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50"
+            >
+              {uploading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+              上传 Word 规则文档
+            </button>
+            <span className="text-[11px] text-slate-400">.docx，上传后内容会填到下面，确认再保存</span>
+          </div>
+          <textarea
+            value={rules}
+            onChange={(e) => setRules(e.target.value)}
+            rows={12}
+            className="input-ios w-full resize-y font-mono text-xs leading-relaxed"
+            placeholder={'例如：\n你是一个卖演出票的闲鱼卖家，说话像微信聊天，1-2句说完。\n票面 1688/988/788、980/680 是面值不是售价；内场、看台、VIP、SVIP 是区域或票档。\n客户问有哪些票面就照这份清单说，但不许拿面值当价格报出去。'}
+          />
+          <button
+            type="button"
+            onClick={handleSave}
+            disabled={saving}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+          >
+            {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+            保存全局配置
+          </button>
+        </section>
+      </div>
+
+      <section className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/40 p-5">
+        <div className="flex items-center gap-2 mb-1">
+          <Bot className="w-4 h-4 text-violet-500" />
+          <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">跟它聊，改全局规则</h3>
+        </div>
+        <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
+          用大白话提要求，AI 会给出一份改好的规则。点「采纳为规则」填到上面，保存后所有账号一起生效。
+        </p>
+        <div className="flex flex-wrap gap-2 mb-3">
+          {TEACH_EXAMPLES.map((example) => (
+            <button key={example} type="button" onClick={() => send(example)} disabled={sending}
+              className="rounded-full border border-slate-200 dark:border-slate-600 px-3 py-1 text-[11px] text-slate-600 dark:text-slate-300 hover:border-violet-300 dark:hover:border-violet-600 disabled:opacity-50">
+              {example}
+            </button>
+          ))}
+        </div>
+        <div className="h-64 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/30 p-3 space-y-2">
+          {turns.length === 0 && (
+            <p className="text-xs text-slate-400 text-center pt-16">还没聊过。比如先告诉它你们家有哪些票面。</p>
+          )}
+          {turns.map((turn, idx) => (
+            <div key={idx} className={`flex ${turn.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+              <div className={`max-w-[85%] rounded-lg px-3 py-2 text-xs leading-relaxed whitespace-pre-wrap ${turn.role === 'user' ? 'bg-blue-600 text-white' : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700'}`}>
+                {turn.content}
+              </div>
+            </div>
+          ))}
+          {sending && <div className="text-xs text-slate-400 flex items-center gap-1"><Loader2 className="w-3 h-3 animate-spin" /> AI 正在改规则…</div>}
+          <div ref={chatEndRef} />
+        </div>
+        <div className="flex gap-2 mt-3">
+          <input value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') send(input) }}
+            className="input-ios flex-1" placeholder="比如：客户问有什么票面，就报1688、988、788和内场看台" />
+          <button type="button" onClick={() => send(input)} disabled={sending || !input.trim()}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-4 py-2 text-xs font-medium text-white hover:bg-violet-700 disabled:opacity-50">
+            <Send className="w-3.5 h-3.5" /> 发送
+          </button>
+          {suggested && (
+            <button type="button" onClick={() => { setRules(suggested); addToast({ type: 'success', message: '已填到规则框，点保存后全账号生效' }) }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-900/20">
+              <Check className="w-3.5 h-3.5" /> 采纳为规则
+            </button>
+          )}
+        </div>
+      </section>
+    </div>
+  )
+}

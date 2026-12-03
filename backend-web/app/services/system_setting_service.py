@@ -15,6 +15,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from common.models.system_setting import SystemSetting
+from common.services.global_ai import (
+    GLOBAL_AI_DEFAULT_SETTINGS,
+    GLOBAL_AI_KEY,
+    GLOBAL_AI_SETTING_KEYS,
+)
 from common.services.remote_token_api import (
     TOKEN_REMOTE_SECRET_KEY_SETTING_KEY,
     TOKEN_REMOTE_URL_SETTING_KEY,
@@ -31,6 +36,8 @@ SENSITIVE_KEYS = {
     "admin_password_hash",
     "security.internal_api_token",
     "security.jwt_secret_key",
+    # 全局 AI Key 只能走「AI 总控」专用接口，避免从通用设置列表泄露
+    GLOBAL_AI_KEY,
 }
 
 DEFAULT_DISCLAIMER_CONTENT = (
@@ -114,6 +121,9 @@ DEFAULT_SYSTEM_SETTINGS: dict[str, tuple[str, str | None]] = {
     "media.public_base_url": ("", "语音消息公网地址前缀（如 http://1.2.3.4:8089），留空则发语音时自动转文字"),
 }
 
+# 全局 AI 配置并入默认设置表（Key 在通用接口里隐藏）
+DEFAULT_SYSTEM_SETTINGS.update(GLOBAL_AI_DEFAULT_SETTINGS)
+
 # 不需要XSS转义的键（布尔值、数字等）
 NO_ESCAPE_KEYS = {
     "registration_enabled",
@@ -188,6 +198,8 @@ NO_ESCAPE_KEYS = {
     TOKEN_REMOTE_SECRET_KEY_SETTING_KEY,
     # 服务间令牌不会经由通用设置接口写入；加入免转义集合，防止内部维护时被破坏。
     "security.internal_api_token",
+    # 全局 AI 配置：规则正文含中文标点和换行、Key 含随机字符，都不能被转义
+    *GLOBAL_AI_SETTING_KEYS,
 }
 
 

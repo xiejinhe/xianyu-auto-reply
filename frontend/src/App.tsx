@@ -84,6 +84,7 @@ const TicketBridge = React.lazy(() => import('@/pages/ticketBridge/TicketBridge'
 const OwnedTickets = React.lazy(() => import('@/pages/ownedTickets/OwnedTickets').then(m => ({ default: m.OwnedTickets })))
 const QuoteTemplates = React.lazy(() => import('@/pages/quoteTemplates/QuoteTemplates').then(m => ({ default: m.QuoteTemplates })))
 const AIPlaybook = React.lazy(() => import('@/pages/aiPlaybook/AIPlaybook').then(m => ({ default: m.AIPlaybook })))
+const AIGlobal = React.lazy(() => import('@/pages/aiGlobal/AIGlobal').then(m => ({ default: m.AIGlobal })))
 const RiskLogs = React.lazy(() => import('@/pages/admin/RiskLogs').then(m => ({ default: m.RiskLogs })))
 const AccountLoginLogs = React.lazy(() => import('@/pages/admin/AccountLoginLogs').then(m => ({ default: m.AccountLoginLogs })))
 const UserLoginLogs = React.lazy(() => import('@/pages/admin/UserLoginLogs').then(m => ({ default: m.UserLoginLogs })))
@@ -357,6 +358,7 @@ function App() {
             <Route path="owned-tickets" element={<OwnedTickets />} />
             <Route path="quote-templates" element={<QuoteTemplates />} />
             <Route path="ai-playbook" element={<AIPlaybook />} />
+            <Route path="ai-global" element={<AIGlobal />} />
             <Route path="account-login-logs" element={<Navigate to="/admin/account-login-logs" replace />} />
             <Route path="risk-logs" element={<RiskLogs />} />
             <Route path="message-filters" element={<MessageFilters />} />

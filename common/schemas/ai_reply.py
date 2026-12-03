@@ -18,6 +18,8 @@ class AIReplySettings(BaseModel):
     max_bargain_rounds: int = 3
     custom_prompts: str = ""
     ai_persona: str = ""
+    # 只对这个账号生效的补充规则；票面常识和底线在全局规则里
+    ai_account_notes: str = ""
     # AI 介入深度：off=不参与 / quote_only=只报价 / quote_guide=报价+引导 / full=全程接管
     ai_chat_mode: str = "quote_guide"
     ai_time_range_start: str = ""
@@ -39,6 +41,7 @@ class AIReplySettingsUpdate(BaseModel):
     max_bargain_rounds: int | None = None
     custom_prompts: str | None = None
     ai_persona: str | None = None
+    ai_account_notes: str | None = None
     ai_chat_mode: str | None = None
     enabled: bool | None = None
     ai_time_range_start: str | None = None

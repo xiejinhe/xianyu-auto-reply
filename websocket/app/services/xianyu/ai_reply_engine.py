@@ -28,6 +28,7 @@ from common.db.session import async_session_maker
 from common.models.xy_account import XYAccount
 from common.models.ai_chat_message import AIChatMessage
 from common.services.ai_chat_modes import AI_CHAT_MODE_RULES, AI_CHAT_MODES
+from common.services.global_ai import load_global_ai, merge_global_into_settings, render_global_rules_block
 from common.services.ai_playbook import (
     banned_phrases_hit,
     is_blank_playbook,
@@ -164,16 +165,23 @@ class AIReplyEngine:
         question: str,
         chat_mode: str = "quote_guide",
         playbook: Any = None,
+        global_rules: str = "",
+        account_notes: str = "",
     ) -> str:
         """拼系统提示。
 
-        顺序：规则书（或老的人设）→ 底线规则 → 本次报价 → 介入深度。
+        顺序：全局总规则 → 账号设定/补充 → 底线规则 → 本次报价 → 介入深度。
 
         老板配过「AI 规则书」时，身份/风格/行为准则全由规则书决定，
         程序里只保留底线规则和本次报价两块不能让模型碰的东西。
         """
         parts: List[str] = []
         use_playbook = not is_blank_playbook(playbook)
+
+        # 全局规则最先生效：所有账号共用同一份票面常识和话术底线
+        global_block = render_global_rules_block(global_rules)
+        if global_block:
+            parts.append(global_block)
 
         if use_playbook:
             parts.append(render_playbook(playbook, chat_mode))
@@ -193,6 +201,10 @@ class AIReplyEngine:
             parts.append(base)
             if persona:
                 parts.append("【人设与说话风格（必须遵守）】\n" + persona.strip())
+
+        notes = str(account_notes or "").strip()
+        if notes:
+            parts.append("【这个账号的补充规则（只对这个账号生效）】\n" + notes)
 
         if ticket_quote is not None or not use_playbook:
             if not use_playbook:
@@ -542,9 +554,9 @@ class AIReplyEngine:
             
             # 从账号的 metadata_json 中获取AI设置
             ai_settings = (account.metadata_json or {}).get("ai_reply_settings") or {}
-            
-            # 检查AI是否启用（兼容历史 enabled 字段）
-            settings = self._extract_ai_settings(ai_settings)
+
+            # Key/模型/总规则全局共用，账号只留开关和细节
+            settings = await self._load_effective_settings(ai_settings, db_session)
             if not settings.get("ai_enabled"):
                 return False
             
@@ -574,15 +586,23 @@ class AIReplyEngine:
             
             # 从账号的 metadata_json 中获取AI设置
             ai_settings = (account.metadata_json or {}).get("ai_reply_settings") or {}
-            
-            if not ai_settings:
-                return self._get_default_settings()
-            
-            return self._extract_ai_settings(ai_settings)
+            return await self._load_effective_settings(ai_settings, db_session)
         except Exception as e:
             logger.error(f"【{cookie_id}】获取AI设置失败: {e}")
             return self._get_default_settings()
-    
+
+    async def _load_effective_settings(
+        self, ai_settings: Dict[str, Any], db_session: AsyncSession
+    ) -> Dict[str, Any]:
+        """全局 Key/规则 + 账号开关/细节，合成这份账号真正用的配置。"""
+        base = self._extract_ai_settings(ai_settings)
+        try:
+            global_cfg = await load_global_ai(db_session)
+            return merge_global_into_settings(base, global_cfg)
+        except Exception as exc:
+            logger.warning(f"读取全局 AI 配置失败，回退账号配置: {exc}")
+            return base
+
     def _get_default_settings(self) -> Dict[str, Any]:
         """获取默认AI设置"""
         return {
@@ -597,6 +617,7 @@ class AIReplyEngine:
             "custom_prompts": "",
             "ai_persona": "",
             "ai_playbook": {},
+            "ai_account_notes": "",
             "ai_chat_mode": "quote_guide",
             "ai_time_range_start": "",
             "ai_time_range_end": "",
@@ -1072,6 +1093,8 @@ class AIReplyEngine:
                     question=message,
                     chat_mode=_chat_mode,
                     playbook=settings.get("ai_playbook") or None,
+                    global_rules=str(settings.get("global_rules") or ""),
+                    account_notes=str(settings.get("ai_account_notes") or ""),
                 )
                 
                 # 构建商品信息

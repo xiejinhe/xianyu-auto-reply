@@ -24,6 +24,7 @@ from common.schemas.system_setting import (
     SystemSettingUpdate,
 )
 from app.services.system_setting_service import SENSITIVE_KEYS, SystemSettingService
+from common.services.global_ai import GLOBAL_AI_KEY
 from common.services.remote_token_api import (
     TOKEN_REMOTE_SECRET_KEY_SETTING_KEY,
     TOKEN_REMOTE_URL_SETTING_KEY,
@@ -289,6 +290,8 @@ async def get_system_settings(
 ) -> dict[str, str]:
     settings = await service.list_settings()
     settings["runtime.is_exe_mode"] = "true" if is_frozen() else "false"
+    # Key 只在「AI 总控」里显示掩码，不随通用设置明文下发
+    settings.pop(GLOBAL_AI_KEY, None)
     if current_user.role == UserRole.ADMIN:
         return settings
     return {key: value for key, value in settings.items() if key in NON_ADMIN_ALLOWED_KEYS}

@@ -79,6 +79,7 @@ DEFAULT_AI_SETTINGS = {
     "custom_prompts": "",
     "ai_persona": "",
     "ai_playbook": {},
+    "ai_account_notes": "",
     "ai_chat_mode": "quote_guide",
     "ai_time_range_start": "",
     "ai_time_range_end": "",
@@ -115,6 +116,7 @@ class AIReplySettingsService:
         payload["ai_playbook"] = (
             {} if is_blank_playbook(raw_playbook) else normalize_playbook(raw_playbook)
         )
+        payload["ai_account_notes"] = str(payload.get("ai_account_notes") or "")[:2000]
         mode = str(payload.get("ai_chat_mode") or "quote_guide").strip().lower()
         payload["ai_chat_mode"] = mode if mode in AI_CHAT_MODES else "quote_guide"
         payload["ai_time_range_start"] = payload.get("ai_time_range_start") or ""
@@ -167,6 +169,8 @@ class AIReplySettingsService:
             merged["ai_playbook"] = (
                 {} if is_blank_playbook(raw_playbook) else normalize_playbook(raw_playbook)
             )
+        if "ai_account_notes" in payload:
+            merged["ai_account_notes"] = str(payload.get("ai_account_notes") or "")[:2000]
         if "ai_chat_mode" in payload:
             mode = str(payload.get("ai_chat_mode") or "quote_guide").strip().lower()
             merged["ai_chat_mode"] = mode if mode in AI_CHAT_MODES else "quote_guide"

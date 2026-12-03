@@ -1,0 +1,65 @@
+import { get, post, put } from '@/utils/request'
+
+const PREFIX = '/api/v1/ai-global'
+
+export interface GlobalAIConfig {
+  enabled: boolean
+  provider_type: string
+  base_url: string
+  model_name: string
+  api_key_masked: string
+  has_api_key: boolean
+  rules: string
+  rules_filename: string
+}
+
+interface ApiResult<T> {
+  success: boolean
+  message?: string
+  data?: T
+}
+
+export async function getGlobalAI(): Promise<GlobalAIConfig> {
+  const r = await get<ApiResult<GlobalAIConfig>>(PREFIX)
+  if (!r.success || !r.data) throw new Error(r.message || '读取全局 AI 配置失败')
+  return r.data
+}
+
+export async function saveGlobalAI(payload: {
+  enabled: boolean
+  provider_type: string
+  base_url: string
+  model_name: string
+  api_key: string
+  rules: string
+}): Promise<string> {
+  const r = await put<ApiResult<null>>(PREFIX, payload)
+  if (!r.success) throw new Error(r.message || '保存失败')
+  return r.message || '已保存'
+}
+
+export async function uploadGlobalRules(file: File): Promise<{ rules: string; filename: string }> {
+  const form = new FormData()
+  form.append('file', file)
+  const r = await post<ApiResult<{ rules: string; filename: string }>>(`${PREFIX}/upload-rules`, form)
+  if (!r.success || !r.data) throw new Error(r.message || '上传失败')
+  return r.data
+}
+
+export async function chatGlobalRules(
+  rules: string,
+  messages: Array<{ role: string; content: string }>,
+): Promise<{ reply: string; rules: string; system_prompt: string }> {
+  const r = await post<ApiResult<{ reply: string; rules: string; system_prompt: string }>>(
+    `${PREFIX}/chat`,
+    { rules, messages },
+  )
+  if (!r.success || !r.data) throw new Error(r.message || 'AI 没回话')
+  return r.data
+}
+
+export async function listGlobalModels(): Promise<string[]> {
+  const r = await post<ApiResult<string[]>>(`${PREFIX}/models`, {})
+  if (!r.success || !r.data) throw new Error(r.message || '拉取模型失败')
+  return r.data
+}

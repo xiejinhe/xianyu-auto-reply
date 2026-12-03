@@ -24,6 +24,7 @@ from . import (
     owned_tickets,
     quote_templates,
     ai_playbook,
+    ai_global,
     blacklist,
     captcha,
     cards,
@@ -227,6 +228,7 @@ api_router.include_router(owned_tickets.router, tags=["自有票库存"])  # 已
 # 报价话术模板（自定义话术，存账号 metadata）
 api_router.include_router(quote_templates.router, tags=["话术模板"])  # 已定义prefix="/quote-templates"
 api_router.include_router(ai_playbook.router, tags=["AI规则书"])  # 已定义prefix="/ai-playbook"
+api_router.include_router(ai_global.router, tags=["AI总控"])  # 已定义prefix="/ai-global"
 
 
 __all__ = ["api_router"]

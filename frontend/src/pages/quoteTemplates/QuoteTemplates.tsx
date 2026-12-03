@@ -70,7 +70,7 @@ export function QuoteTemplates() {
     }
   }
 
-  const accountOptions = accounts.map((a) => ({ value: a.id, label: a.remark || a.id }))
+  const accountOptions = accounts.map((a) => ({ value: a.id, label: a.remark ? `${a.remark}（${a.id}）` : a.id }))
   const levelOptions = data?.levels || []
   const sceneOptions = data?.scenes || []
 

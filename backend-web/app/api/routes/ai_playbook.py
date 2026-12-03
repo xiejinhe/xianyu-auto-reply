@@ -24,6 +24,11 @@ from common.models import User
 from common.models.xy_account import XYAccount
 from common.schemas.common import ApiResponse
 from common.services.ai_chat_modes import AI_CHAT_MODES, AI_CHAT_MODE_RULES
+from common.services.global_ai import (
+    load_global_ai,
+    merge_global_into_settings,
+    render_global_rules_block,
+)
 from common.services.ai_playbook import (
     DEFAULT_IDENTITY,
     DEFAULT_STYLE,
@@ -123,11 +128,28 @@ def _read_playbook(account: XYAccount) -> dict:
     return {} if is_blank_playbook(raw) else normalize_playbook(raw)
 
 
+async def _effective_settings(account: XYAccount, db: AsyncSession) -> dict:
+    """全局 Key/规则 + 账号开关/补充，和线上引擎一致。"""
+    global_cfg = await load_global_ai(db)
+    return merge_global_into_settings(_read_ai_settings(account), global_cfg)
+
+
 def _compose_play_system_prompt(
-    playbook: dict, chat_mode: str, ticket: Optional[dict], question: str
+    playbook: dict,
+    chat_mode: str,
+    ticket: Optional[dict],
+    question: str,
+    global_rules: str = "",
+    account_notes: str = "",
 ) -> str:
     """和 websocket 引擎 playbook 分支完全一致的拼装顺序。"""
-    parts: List[str] = [render_playbook(playbook, chat_mode)]
+    parts: List[str] = []
+    global_block = render_global_rules_block(global_rules)
+    if global_block:
+        parts.append(global_block)
+    parts.append(render_playbook(playbook, chat_mode))
+    if str(account_notes or "").strip():
+        parts.append("【这个账号的补充规则（只对这个账号生效）】\n" + str(account_notes).strip())
     if ticket:
         parts.append(render_ticket_quote(ticket, question))
     rule = AI_CHAT_MODE_RULES.get(chat_mode)
@@ -147,7 +169,7 @@ async def get_ai_playbook(
     if not account:
         return ApiResponse(success=False, message="账号不存在")
 
-    settings = _read_ai_settings(account)
+    settings = await _effective_settings(account, db)
     playbook = _read_playbook(account)
     configured = bool(playbook)
 
@@ -159,9 +181,12 @@ async def get_ai_playbook(
             "playbook": playbook or default_playbook(),
             "configured": configured,
             "catalog": rules_catalog(),
-            "ai_ready": bool(settings.get("ai_enabled")),
+            "ai_ready": bool(settings.get("api_key")),
+            "account_ai_enabled": bool(settings.get("ai_enabled")),
             "model_name": settings.get("model_name") or "",
             "chat_mode": settings.get("ai_chat_mode") or "quote_guide",
+            "global_rules": settings.get("global_rules") or "",
+            "account_notes": settings.get("ai_account_notes") or "",
         },
     )
 
@@ -221,6 +246,7 @@ async def preview_prompt(
 
     playbook = normalize_playbook(payload.playbook)
     chat_mode = payload.chat_mode if payload.chat_mode in AI_CHAT_MODES else "quote_guide"
+    settings = await _effective_settings(account, db)
     ticket = None
     if payload.ticket:
         ticket = build_sample_quote(
@@ -236,7 +262,14 @@ async def preview_prompt(
         success=True,
         data={
             "sections": build_playbook_sections(playbook, chat_mode),
-            "system_prompt": _compose_play_system_prompt(playbook, chat_mode, ticket, question),
+            "system_prompt": _compose_play_system_prompt(
+                playbook,
+                chat_mode,
+                ticket,
+                question,
+                settings.get("global_rules", ""),
+                settings.get("ai_account_notes", ""),
+            ),
         },
     )
 
@@ -257,10 +290,10 @@ async def chat_with_playbook(
     if not account:
         return ApiResponse(success=False, message="账号不存在")
 
-    settings = _read_ai_settings(account)
+    settings = await _effective_settings(account, db)
     model_name = settings.get("model_name") or ""
     if not (settings.get("api_key") or "").strip():
-        return ApiResponse(success=False, message="这个账号还没配 AI Key，先到账号的 AI 设置里填上")
+        return ApiResponse(success=False, message="还没配全局 AI Key，先到「AI 总控」里填一个")
 
     history = [
         {
@@ -330,7 +363,14 @@ async def chat_with_playbook(
             where=str(payload.ticket.get("where") or ""),
             level=str(payload.ticket.get("level") or "yes"),
         )
-    system_prompt = _compose_play_system_prompt(playbook, chat_mode, ticket, question)
+    system_prompt = _compose_play_system_prompt(
+        playbook,
+        chat_mode,
+        ticket,
+        question,
+        settings.get("global_rules", ""),
+        settings.get("ai_account_notes", ""),
+    )
 
     try:
         result = await chat_with_ai_ex(

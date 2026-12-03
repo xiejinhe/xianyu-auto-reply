@@ -34,6 +34,7 @@ class AccountService:
             XYAccount.id,
             XYAccount.account_id,
             XYAccount.remark,
+            XYAccount.display_name,
             XYAccount.status,
             XYAccount.show_browser,
         ).order_by(XYAccount.account_id)
@@ -44,7 +45,8 @@ class AccountService:
             {
                 "pk": row.id,
                 "id": row.account_id,
-                "remark": row.remark or "",
+                # 前端所有账号下拉都读 remark：没填备注就退回显示名，绝不留纯 ID
+                "remark": row.remark or row.display_name or "",
                 "enabled": (row.status or "active").strip().lower() not in {"inactive", "disabled", "suspended", "deleted"},
                 "show_browser": bool(row.show_browser),
             }

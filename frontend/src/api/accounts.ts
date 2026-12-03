@@ -617,6 +617,7 @@ export interface AIReplySettings {
   max_bargain_rounds?: number
   custom_prompts?: string
   ai_persona?: string
+  ai_account_notes?: string
   ai_chat_mode?: 'off' | 'quote_only' | 'quote_guide' | 'full'
   ai_time_range_start?: string
   ai_time_range_end?: string
