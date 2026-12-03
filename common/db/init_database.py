@@ -1974,6 +1974,32 @@ class DatabaseInitializer:
                 INDEX idx_alti_task_status (task_id, status)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='AI铺货任务明细表';
         """,
+
+        # 55. 自有票库存表（老板手上现货，优先于微信群行情）
+        "xy_owned_tickets": """
+            CREATE TABLE IF NOT EXISTS xy_owned_tickets (
+                id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '主键ID',
+                account_id VARCHAR(80) NOT NULL COMMENT '所属闲鱼账号ID',
+                owner_id BIGINT NOT NULL DEFAULT 0 COMMENT '归属用户ID',
+                template_name VARCHAR(120) NOT NULL COMMENT '对应模板/明星名',
+                day VARCHAR(40) DEFAULT '' COMMENT '演出日期（如 20号 / 11.28）',
+                day_num INT NOT NULL DEFAULT 0 COMMENT '日期数字',
+                tier VARCHAR(80) DEFAULT '' COMMENT '票档（如 980票面 / VIP）',
+                face_value INT NOT NULL DEFAULT 0 COMMENT '票面值',
+                section VARCHAR(80) DEFAULT '' COMMENT '区域（如 内场 / 3区）',
+                `row` VARCHAR(80) DEFAULT '' COMMENT '排位（如 3排 / 前5排）',
+                cost_price INT NOT NULL DEFAULT 0 COMMENT '拿货价',
+                sale_price INT NOT NULL DEFAULT 0 COMMENT '对客售价',
+                qty INT NOT NULL DEFAULT 1 COMMENT '库存张数',
+                status VARCHAR(20) NOT NULL DEFAULT 'available' COMMENT '状态：available/sold',
+                item_id VARCHAR(80) DEFAULT '' COMMENT '关联闲鱼商品ID',
+                note VARCHAR(255) DEFAULT '' COMMENT '备注',
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+                INDEX idx_owned_ticket_account (account_id),
+                INDEX idx_owned_ticket_tpl (account_id, template_name)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='自有票库存表';
+        """,
     }
     
     # 字段迁移定义：表名 -> [(字段名, 字段定义, 在哪个字段后面)]

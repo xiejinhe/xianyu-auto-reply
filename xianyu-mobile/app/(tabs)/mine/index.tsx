@@ -106,6 +106,7 @@ export default function MineScreen() {
         { label: '兜底账号', icon: Users, onPress: () => router.push('/(tabs)/mine/monitor-fallback') },
         { label: '商品发布', icon: ShoppingCart, onPress: () => router.push('/(tabs)/mine/product-publish') },
         { label: '商品管理', icon: Package, onPress: () => router.push('/(tabs)/mine/items') },
+        { label: '自有票库存', icon: Ticket, onPress: () => router.push('/(tabs)/mine/owned-tickets') },
         { label: 'AI 上架', icon: Sparkles, onPress: () => router.push('/(tabs)/mine/ai-listing') },
         { label: '上架历史', icon: History, onPress: () => router.push('/(tabs)/mine/ai-listing-history') },
         { label: 'AI 配置', icon: SlidersHorizontal, onPress: () => router.push('/(tabs)/mine/ai-listing-configs') },

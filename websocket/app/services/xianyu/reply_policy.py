@@ -1,4 +1,4 @@
-"""自动回复策略：三档开关 + 防风控（随机延迟 / 话术轮换 / 限频 / 安全问卷识别）。
+"""自动回复策略：四档开关 + 防风控（随机延迟 / 话术轮换 / 限频 / 安全问卷识别）。
 
 设计原则：
 1. 所有配置账号级，优先读 xy_accounts.reply_mode + metadata.risk_control，
@@ -6,11 +6,18 @@
 2. 价格由票务算好后传进来，本模块只负责"要不要发、什么时候发、怎么包装话术"，
    绝不改动价格数字本身（防止 AI/轮换造成编价）。
 3. 任何异常都吞掉并返回"安全默认"，绝不影响主回复链路。
+
+四档含义：
+    auto        全自动：票务报价优先；非问价消息交给 AI/关键词
+    ticket_only 仅模板报价：只回问价，用模板话术（不接 AI 也能跑），其他消息一律不回
+    quote_only  只查价：算价记日志，不发送
+    off         全关：人工接管，连查价都不做
 """
 from __future__ import annotations
 
 import asyncio
 import random
+import re
 import time
 from typing import Any, Optional
 
@@ -21,11 +28,12 @@ from common.db.session import async_session_maker
 from common.models.xy_account import XYAccount
 from common.db.redis_client import get_redis_client
 
-# 三档档位
-MODE_AUTO = "auto"            # 全自动：算价 + 真发
+# 四档档位
+MODE_AUTO = "auto"            # 全自动：算价 + 自动回复（AI 优先，AI 关则模板）
+MODE_TICKET_ONLY = "ticket_only"  # 仅模板报价：只回问价，模板话术，不接 AI
 MODE_QUOTE_ONLY = "quote_only"  # 只查价不回复：算价 + 记日志，不发送
 MODE_OFF = "off"              # 全关人工接管：连算价都不做
-VALID_MODES = {MODE_AUTO, MODE_QUOTE_ONLY, MODE_OFF}
+VALID_MODES = {MODE_AUTO, MODE_TICKET_ONLY, MODE_QUOTE_ONLY, MODE_OFF}
 
 # metadata.risk_control 默认配置
 DEFAULT_RISK = {
@@ -49,9 +57,10 @@ RISK_SIGNALS = [
 
 
 async def load_policy(cookie_id: str) -> dict[str, Any]:
-    """加载账号的回复档位与防风控参数。异常时返回安全默认值。"""
+    """加载账号的回复档位、防风控参数和自定义话术模板。异常时返回安全默认值。"""
     mode = MODE_AUTO
     risk = dict(DEFAULT_RISK)
+    custom_templates: dict[str, Any] = {"mode": "extend", "items": []}
     try:
         async with async_session_maker() as session:
             row = (
@@ -64,11 +73,15 @@ async def load_policy(cookie_id: str) -> dict[str, Any]:
             if row:
                 if row[0] in VALID_MODES:
                     mode = row[0]
-                stored = (row[1] or {}).get("risk_control") or {}
+                meta = row[1] or {}
+                stored = meta.get("risk_control") or {}
                 if isinstance(stored, dict):
                     for k in DEFAULT_RISK:
                         if k in stored:
                             risk[k] = stored[k]
+                tpl = meta.get("quote_templates")
+                if isinstance(tpl, dict):
+                    custom_templates = tpl
     except Exception as e:
         logger.warning(f"【{cookie_id}】加载回复策略失败，使用默认值: {e}")
 
@@ -95,7 +108,7 @@ async def load_policy(cookie_id: str) -> dict[str, Any]:
     except Exception:
         risk = dict(DEFAULT_RISK)
 
-    return {"mode": mode, "risk": risk}
+    return {"mode": mode, "risk": risk, "quote_templates": custom_templates}
 
 
 def is_risk_message(text: str) -> bool:
@@ -159,3 +172,102 @@ def rotate_answer(answer: str, risk: dict[str, Any], salt: Optional[str] = None)
     closer = random.choice(CLOSERS)
     tail = "？" if closer.endswith("吗") else "。"
     return f"{opener}，{core}，{closer}{tail}"
+
+
+# ==================== 问价意图识别 ====================
+# 目的：不是每条消息都值得跑去票务查价。
+# 客户问"发货了吗""能便宜吗"时也查价、还回一句报价，既浪费请求又容易答非所问，
+# 更像机器人。这里只在"像在问票/问价"时才放行。
+_PRICE_WORDS = (
+    "多少钱", "价格", "票价", "报价", "怎么卖", "什么价", "几多钱",
+    "多少出", "最低多少", "几张", "一张多少", "单价", "总价",
+    "优惠", "便宜", "打折", "少点", "能少", "最低",
+)
+_AVAIL_WORDS = (
+    "还有吗", "还有么", "有票吗", "有票么", "有没有票", "余票",
+    "还有票", "有吗", "有没有", "还有没有", "没票", "缺票",
+)
+_TICKET_WORDS = (
+    "票", "余票", "内场", "看台", "连坐", "场次", "哪场", "区", "排", "票面",
+)
+# 售后/订单类：命中且没提价格，一律不当问价，避免抢人工的活
+_AFTERSALE_WORDS = (
+    "发货", "物流", "快递", "退款", "退货", "地址", "改地址", "发票",
+    "订单", "付款", "支付", "验票", "入场", "怎么取票", "电子票", "座位号",
+)
+_DATE_RE = re.compile(r"\d{1,2}\s*[号日]|\d{1,2}\s*月|\d{1,2}\s*[/.]\s*\d{1,2}")
+_FACE_RE = re.compile(r"\d{2,5}\s*(?:票面|面值|档位|档)")
+
+# 明确的购买意向：这些消息即使没提价格，AI 也该接（报价+引导档）
+_BUY_WORDS = (
+    "怎么拍", "怎么买", "拍下", "拍了", "下单", "要了", "要一张", "留一张",
+    "给我留", "帮我留", "还有吗我要", "来一张", "来两张", "发我", "链接",
+)
+
+
+def is_buy_intent(text: str) -> bool:
+    """是不是在表达"我要买/怎么买"。"""
+    t = str(text or "").strip()
+    if not t:
+        return False
+    return any(w in t for w in _BUY_WORDS)
+
+
+def is_price_inquiry(text: str) -> bool:
+    """粗略判断这条消息是不是在问票/问价。
+
+    宁可漏判（不回，交人工）也不误判（乱查价、答非所问）。
+    """
+    t = str(text or "").strip()
+    if len(t) < 2:
+        return False
+
+    has_price = any(w in t for w in _PRICE_WORDS)
+    has_avail = any(w in t for w in _AVAIL_WORDS)
+    has_ticket = any(w in t for w in _TICKET_WORDS)
+    has_date = bool(_DATE_RE.search(t))
+    has_face = bool(_FACE_RE.search(t))
+    has_aftersale = any(w in t for w in _AFTERSALE_WORDS)
+
+    # 明确问价：价格词优先，哪怕夹着"发货"也认（"含运费多少钱"）
+    if has_price:
+        return True
+    # 纯售后/订单问题，不抢
+    if has_aftersale:
+        return False
+    # 问有没有票
+    if has_avail:
+        return True
+    # "20号980" "29号内场" 这种只给条件、不带问号的，也算问价
+    if has_date and (has_ticket or has_face):
+        return True
+    if has_face:
+        return True
+    # "内场还有位置吗" 之类
+    if has_ticket and any(w in t for w in ("吗", "么", "?", "？", "多少", "几")):
+        return True
+    return False
+
+
+# ==================== 同会话重复报价冷却 ====================
+# 客户常常"在吗" "20号980" "多少钱" 连发三条，逐条回会变成刷屏。
+# 同一条会话、同一份报价（同位置同价）在冷却期内只发一次。
+_quote_sent: dict[tuple[str, str], tuple[str, float]] = {}
+_MAX_QUOTE_TRACKED = 2000
+
+
+def should_send_quote(
+    cookie_id: str, chat_id: str, fingerprint: str, cooldown_seconds: int = 20
+) -> bool:
+    """同一会话同一份报价，冷却期内不重复发送。返回 True 表示可以发。"""
+    if not chat_id:
+        return True
+    key = (str(cookie_id or ""), str(chat_id or ""))
+    now = time.time()
+    last = _quote_sent.get(key)
+    if last and last[0] == fingerprint and now - last[1] < max(0, cooldown_seconds):
+        return False
+    if len(_quote_sent) > _MAX_QUOTE_TRACKED:
+        _quote_sent.clear()
+    _quote_sent[key] = (fingerprint, now)
+    return True

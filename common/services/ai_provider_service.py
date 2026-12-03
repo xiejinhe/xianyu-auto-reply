@@ -492,3 +492,232 @@ async def test_ai_connection(
             return clean_ai_text(result["choices"][0]["message"]["content"])
         except Exception as exc:
             raise RuntimeError(f"OpenAI兼容响应格式错误: {str(result)[:500]}") from exc
+
+
+async def chat_with_ai(
+    provider_type: Any,
+    base_url: Any,
+    api_key: Any,
+    model_name: Any,
+    messages: list[dict[str, str]],
+    max_tokens: int = 1200,
+    temperature: float = 0.6,
+) -> str:
+    """通用多轮对话调用（AI 客服训练入口用）。
+
+    与 test_ai_connection 共用同一套服务商协议，但不是单轮固定问候，
+    支持 system/user/assistant 多轮，供「对话式训练」把老板的话整理成人设。
+
+    Args:
+        provider_type/base_url/api_key/model_name: 账号里已配置的模型参数
+        messages: [{"role": "system"|"user"|"assistant", "content": "..."}]
+    Returns:
+        模型返回的纯文本
+    """
+    raw_settings = {
+        "provider_type": provider_type,
+        "base_url": base_url,
+        "api_key": api_key,
+        "model_name": model_name,
+    }
+    missing_fields = get_ai_settings_missing_fields(raw_settings)
+    if missing_fields:
+        raise ValueError(f"AI配置未填写完整，请先补全：{'、'.join(missing_fields)}")
+
+    settings = normalize_ai_settings(raw_settings)
+    provider = settings["provider_type"]
+    key = settings["api_key"]
+    model = settings["model_name"]
+    provider_label = get_ai_provider_name(provider, settings["base_url"], model)
+    if not key:
+        raise ValueError("未配置API Key，请先在AI设置里填 Key")
+    if not messages:
+        raise ValueError("训练消息不能为空")
+
+    async with httpx.AsyncClient(timeout=60.0) as client:
+        if provider == "anthropic":
+            url = build_anthropic_url(settings["base_url"], "/messages")
+            system_content = ""
+            chat_messages: list[dict[str, str]] = []
+            for msg in messages:
+                role = msg.get("role")
+                content = str(msg.get("content") or "")
+                if role == "system":
+                    system_content = (system_content + "\n" + content).strip()
+                elif role in ("user", "assistant"):
+                    chat_messages.append({"role": role, "content": content})
+            payload: dict[str, Any] = {
+                "model": model,
+                "max_tokens": max_tokens,
+                "temperature": temperature,
+                "messages": chat_messages or [{"role": "user", "content": ""}],
+            }
+            if system_content:
+                payload["system"] = system_content
+            response = await client.post(
+                url,
+                headers={
+                    "x-api-key": key,
+                    "anthropic-version": "2023-06-01",
+                    "Content-Type": "application/json",
+                },
+                json=payload,
+            )
+            ensure_success_response(response, provider_label)
+            result = response.json()
+            for item in (result.get("content") or []):
+                if isinstance(item, dict) and item.get("type") == "text" and item.get("text"):
+                    return clean_ai_text(item["text"])
+            raise RuntimeError(f"Anthropic响应格式错误: {str(result)[:300]}")
+
+        if provider == "gemini":
+            url = build_gemini_url(settings["base_url"], f"/models/{model}:generateContent")
+            system_instruction = ""
+            contents: list[dict[str, Any]] = []
+            for msg in messages:
+                role = msg.get("role")
+                content = str(msg.get("content") or "")
+                if role == "system":
+                    system_instruction = (system_instruction + "\n" + content).strip()
+                elif role in ("user", "assistant"):
+                    contents.append({
+                        "role": "user" if role == "user" else "model",
+                        "parts": [{"text": content}],
+                    })
+            payload = {
+                "contents": contents or [{"role": "user", "parts": [{"text": ""}]}],
+                "generationConfig": {"temperature": temperature, "maxOutputTokens": max_tokens},
+            }
+            if system_instruction:
+                payload["systemInstruction"] = {"parts": [{"text": system_instruction}]}
+            response = await client.post(
+                url,
+                params={"key": key},
+                headers={"Content-Type": "application/json"},
+                json=payload,
+            )
+            ensure_success_response(response, provider_label)
+            result = response.json()
+            try:
+                return clean_ai_text(result["candidates"][0]["content"]["parts"][0]["text"])
+            except Exception as exc:
+                raise RuntimeError(f"Gemini响应格式错误: {str(result)[:300]}") from exc
+
+        if provider == "dashscope_app":
+            base = settings["base_url"]
+            if "/apps/" not in base:
+                raise ValueError("DashScope应用API地址中未找到app_id")
+            app_id = base.split("/apps/", 1)[1].split("/", 1)[0]
+            url = f"https://dashscope.aliyuncs.com/api/v1/apps/{app_id}/completion"
+            lines: list[str] = []
+            for msg in messages:
+                role = msg.get("role")
+                label = {"system": "设定", "user": "老板", "assistant": "助手"}.get(role, str(role))
+                lines.append(f"{label}：{msg.get('content') or ''}")
+            response = await client.post(
+                url,
+                headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                json={
+                    "input": {"prompt": "\n".join(lines)},
+                    "parameters": {"max_tokens": max_tokens, "temperature": temperature},
+                },
+            )
+            ensure_success_response(response, provider_label)
+            result = response.json()
+            try:
+                return clean_ai_text(result["output"]["text"])
+            except Exception as exc:
+                raise RuntimeError(f"DashScope应用响应格式错误: {str(result)[:300]}") from exc
+
+        url = build_openai_url(settings["base_url"], "/chat/completions")
+        response = await client.post(
+            url,
+            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+            json={
+                "model": model,
+                "messages": messages,
+                "max_tokens": max_tokens,
+                "temperature": temperature,
+            },
+        )
+        ensure_success_response(response, provider_label)
+        result = response.json()
+        try:
+            return clean_ai_text(result["choices"][0]["message"]["content"])
+        except Exception as exc:
+            raise RuntimeError(f"OpenAI兼容响应格式错误: {str(result)[:300]}") from exc
+
+
+async def chat_with_ai_ex(
+    provider_type: Any,
+    base_url: Any,
+    api_key: Any,
+    model_name: Any,
+    messages: list[dict[str, str]],
+    max_tokens: int = 1200,
+    temperature: float = 0.6,
+) -> dict[str, str]:
+    """多轮对话，并把模型的思考过程一起带回来。
+
+    思考过程（reasoning_content / thinking）只给老板在自己后台看，永远不发给客户。
+    非 OpenAI 兼容协议不解析思考，直接复用 chat_with_ai 拿正文。
+
+    Returns:
+        {"content": 给客户/给老板看的正文, "reasoning": 思考过程（可能为空）}
+    """
+    raw_settings = {
+        "provider_type": provider_type,
+        "base_url": base_url,
+        "api_key": api_key,
+        "model_name": model_name,
+    }
+    missing_fields = get_ai_settings_missing_fields(raw_settings)
+    if missing_fields:
+        raise ValueError(f"AI配置未填写完整，请先补全：{'、'.join(missing_fields)}")
+    if not messages:
+        raise ValueError("消息不能为空")
+
+    settings = normalize_ai_settings(raw_settings)
+    if settings["provider_type"] != "openai_compatible":
+        content = await chat_with_ai(
+            provider_type=provider_type,
+            base_url=base_url,
+            api_key=api_key,
+            model_name=model_name,
+            messages=messages,
+            max_tokens=max_tokens,
+            temperature=temperature,
+        )
+        return {"content": content, "reasoning": ""}
+
+    provider_label = get_ai_provider_name(
+        "openai_compatible", settings["base_url"], settings["model_name"]
+    )
+    url = build_openai_url(settings["base_url"], "/chat/completions")
+    async with httpx.AsyncClient(timeout=120.0) as client:
+        response = await client.post(
+            url,
+            headers={
+                "Authorization": f"Bearer {settings['api_key']}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "model": settings["model_name"],
+                "messages": messages,
+                "max_tokens": max_tokens,
+                "temperature": temperature,
+            },
+        )
+    ensure_success_response(response, provider_label)
+    result = response.json()
+    try:
+        message = result["choices"][0]["message"] or {}
+    except Exception as exc:
+        raise RuntimeError(f"OpenAI兼容响应格式错误: {str(result)[:300]}") from exc
+
+    content = clean_ai_text(message.get("content"))
+    # 思考过程保留原换行，前端按段落折叠展示
+    reasoning = str(
+        message.get("reasoning_content") or message.get("reasoning") or ""
+    ).strip()
+    return {"content": content, "reasoning": reasoning}

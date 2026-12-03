@@ -7,7 +7,12 @@ from fastapi import APIRouter, Body, Depends, HTTPException, status
 
 from app.api import deps
 from common.models.user import User
-from common.schemas.ai_reply import AIModelListRequest, AIReplySettings, AIReplySettingsUpdate
+from common.schemas.ai_reply import (
+    AIModelListRequest,
+    AIReplySettings,
+    AIReplySettingsUpdate,
+    AITrainRequest,
+)
 from common.schemas.common import ApiResponse
 from common.services.ai_provider_service import fetch_ai_model_list, test_ai_connection
 from common.utils.auth_scope import resolve_owner_scope
@@ -122,6 +127,34 @@ async def bulk_update_ai_settings(
     if not updated:
         return ApiResponse(success=False, message="未找到任何可更新的账号")
     return ApiResponse(success=True, message=f"已更新 {updated} 个账号的AI回复设置")
+
+
+@router.post("/{cookie_id}/train", response_model=ApiResponse)
+async def train_ai_persona(
+    cookie_id: str,
+    payload: AITrainRequest,
+    current_user: User = Depends(deps.get_current_active_user),
+    account_service: AccountService = Depends(deps.get_account_service),
+    ai_service: AIReplySettingsService = Depends(deps.get_ai_reply_service),
+) -> ApiResponse:
+    """对话式训练：老板用大白话讲要求，AI 整理成客服人设（只返回建议，不落库）。"""
+    owner_id, _ = resolve_owner_scope(current_user)
+    account = await account_service.get_account_for_user(owner_id, cookie_id)
+    if not account:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="账号不存在")
+    try:
+        data = await ai_service.train_persona(
+            account,
+            [m.model_dump() for m in payload.messages],
+            payload.persona,
+        )
+    except ValueError as e:
+        return ApiResponse(success=False, message=str(e))
+    except (TimeoutError, httpx.TimeoutException):
+        return ApiResponse(success=False, message="AI 训练超时，请检查网络或稍后再试")
+    except Exception as e:
+        return ApiResponse(success=False, message=f"AI 训练失败：{e}")
+    return ApiResponse(success=True, message="ok", data=data)
 
 
 @test_router.post("/{cookie_id}", response_model=ApiResponse)

@@ -1326,6 +1326,12 @@ class XianyuAsync:
                         chat_id=chat_id,
                     )
                     logger.info(f"【{self.cookie_id}】订单 {order_id} 创建/更新成功，状态: {order_status}")
+                # 自有票库存：卖出后自动扣减（按商品ID匹配，幂等，失败不影响订单）
+                try:
+                    from common.services.owned_ticket_deduct import deduct_for_order
+                    await deduct_for_order(self.cookie_id, order_id, item_id)
+                except Exception as e:
+                    logger.warning(f"【{self.cookie_id}】自有票扣减钩子异常（不影响订单）: {e}")
             except Exception as e:
                 logger.error(f"【{self.cookie_id}】创建订单失败: {e}")
             

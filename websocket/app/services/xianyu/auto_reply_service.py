@@ -46,6 +46,14 @@ from app.services.xianyu.resource_manager import pause_manager
 from app.services.xianyu.auto_reply_log_service import AutoReplyLogService
 from app.services.xianyu.ticket_price_bridge import ask_ticket
 
+# 机器人自己刚发出去的话。闲鱼会把自己发的消息再推一份回来（self message），
+# 如果不认出来，就会被当成"老板人工介入"，反过来把自动回复暂停掉——
+# 也就是说自动回一句之后 10 分钟内自己把自己锁死。这里靠"发出去时登记、
+# 回流时比对"解决。（只存在于本进程，服务重启后自然清空，无副作用。）
+_self_echo: dict[tuple[str, str], list[tuple[str, float]]] = {}
+_SELF_ECHO_TTL = 180.0
+_SELF_ECHO_MAX = 20
+
 
 class AutoReplyService:
     """自动回复服务
@@ -610,6 +618,102 @@ class AutoReplyService:
             if part and part.strip()
         }
 
+    async def _polish_ticket_reply_with_ai(
+        self,
+        message: str,
+        answer: str,
+        ticket: Dict[str, Any],
+        item_id: Optional[str],
+        chat_id: str,
+        send_user_id: str,
+    ) -> tuple[str, str]:
+        """把票务算好的确定性报价交给 AI 润色成顺口的话术。
+
+        价格闸门在 ai_reply_engine 里是锁死的（AI 只能复述报价里的数字，
+        改价会被 guard_ticket_reply 拦下并回退原文），所以润色不会把价格说错。
+        AI 没开 / 没配 Key / 超时 / 被人工介入暂停 —— 任何一种情况都退回票务原文，
+        绝不因为润色失败而不回复。
+
+        Returns:
+            (最终话术, 走法)  走法: 'ai' | 'rule'
+        """
+        try:
+            from app.services.xianyu.ai_reply_engine import get_ai_reply_engine
+            from app.core.config import get_settings as _get_ws_settings
+
+            cfg = _get_ws_settings()
+            if not getattr(cfg, "ticket_bridge_ai_polish", True):
+                return answer, "rule"
+
+            # self_message 分支进来前已把会话 pause（当成"人工介入"），而 AI 引擎
+            # 生成后有二次检测：发现 pause 就放弃回复。这里临时摘掉暂停标记，
+            # 润色完再放回去，让 AI 能正常出话术；不改变原有暂停语义。
+            pause_key = (self.cookie_id, chat_id)
+            saved_pause = pause_manager.paused_chats.pop(pause_key, None)
+            try:
+                async with async_session_maker() as s:
+                    engine = get_ai_reply_engine()
+                    if not await engine.is_ai_enabled(self.cookie_id, s):
+                        logger.info(f"【{self.cookie_id}】票务桥润色：AI 未启用，用确定报价")
+                        return answer, "rule"
+
+                    item_info = {"title": "票务查价", "price": 0, "desc": "", "ai_prompt": ""}
+                    if item_id:
+                        try:
+                            acct = await self._get_account(s)
+                            if acct:
+                                it = (await s.execute(
+                                    select(XYCatalogItem).where(
+                                        XYCatalogItem.account_pk == acct.id,
+                                        XYCatalogItem.item_id == item_id,
+                                    )
+                                )).scalars().first()
+                                if it:
+                                    md = it.metadata_json or {}
+                                    item_info = {
+                                        "title": it.title or "票务查价",
+                                        "price": 0,
+                                        "desc": md.get("detail", "") or md.get("description", "") or "",
+                                        "ai_prompt": it.ai_prompt or "",
+                                    }
+                        except Exception:
+                            pass
+
+                    quote = {
+                        "reply": answer,
+                        "answer": answer,
+                        "level": ticket.get("level"),
+                        "quote": ticket.get("quote"),
+                        "quotes": ticket.get("quotes"),
+                        "matched_template": ticket.get("matched_template"),
+                        "_from": "bridge_polish",
+                    }
+                    polished = await engine.generate_reply(
+                        message=message,
+                        item_info=item_info,
+                        chat_id=chat_id,
+                        cookie_id=self.cookie_id,
+                        user_id=send_user_id,
+                        item_id=item_id or "",
+                        db_session=s,
+                        skip_wait=True,
+                        ticket_quote=quote,
+                    )
+                    if polished and polished.strip():
+                        text = polished.strip()
+                        logger.info(
+                            f"【{self.cookie_id}】票务桥润色：AI({ticket.get('matched_template')}) -> “{text[:60]}”"
+                        )
+                        return text, "ai"
+                    logger.info(f"【{self.cookie_id}】票务桥润色：AI 无输出，用确定报价")
+                    return answer, "rule"
+            finally:
+                if saved_pause is not None:
+                    pause_manager.paused_chats[pause_key] = saved_pause
+        except Exception as e:
+            logger.warning(f"【{self.cookie_id}】票务桥 AI 润色失败（已回退确定报价）: {e}")
+            return answer, "rule"
+
     async def _try_ticket_bridge_dry_run(
         self,
         message: str,
@@ -619,12 +723,16 @@ class AutoReplyService:
         websocket=None,
         chat_id: Optional[str] = None,
         send_user_id: Optional[str] = None,
+        is_inbound: bool = True,
     ) -> bool:
-        """票务问价桥：问票务系统拿报价。默认只写日志；命中白名单才真发。
+        """票务问价桥：问票务系统拿报价，按账号档位决定发不发。
 
-        白名单是「单向」的：发消息账号 ∈ ALLOW_FROM 且收消息账号 ∈ ALLOW_TO
-        才真发。这样樱花飞舞问、保证有票答；保证有票的回复不会被樱花飞舞再答一次，
-        不会两个号来回自动回复。任何异常都吞掉，绝不影响原有自动回复/暂停逻辑。
+        真发范围：
+        - 真实客户：档位 auto / ticket_only 就真发（TICKET_BRIDGE_DRY_RUN 仍是总闸）。
+        - 托管测试号（白名单）：只对白名单方向真发，避免两个号来回对答。
+
+        is_inbound=False 用于"自己/托管号发消息"的分支：那里不做人工接管判断，
+        否则刚设置的暂停会把自己这边的白名单测试也拦住。
 
         Returns:
             True 表示真的发出去了（调用方可据此收尾），否则 False。
@@ -632,14 +740,22 @@ class AutoReplyService:
         try:
             from app.core.config import get_settings as _get_ws_settings
             from app.services.xianyu.reply_policy import (
-                load_policy, MODE_AUTO, MODE_OFF, MODE_QUOTE_ONLY,
+                load_policy, MODE_AUTO, MODE_OFF, MODE_QUOTE_ONLY, MODE_TICKET_ONLY,
                 check_rate_limit, apply_random_delay, rotate_answer, is_risk_message,
+                is_price_inquiry, should_send_quote,
             )
             cfg = _get_ws_settings()
             if not cfg.ticket_bridge_enabled:
                 return False
 
-            # —— 三档开关（账号级）——
+            sender = str(send_user_id or "").strip()
+            receiver = str(self.cookie_id or "").strip()
+            allow_from = self._bridge_allow_set(cfg.ticket_bridge_send_allow_from)
+            allow_to = self._bridge_allow_set(cfg.ticket_bridge_send_allow_to)
+            # 白名单里的发件人 = 另一个托管测试号（樱花飞舞 <-> 保证有票）
+            is_test_peer = bool(sender and sender in allow_from)
+
+            # —— 档位（账号级）——
             # off：全关人工接管，连价都不查，直接交回主流程（主流程也受档位约束，见 handle_chat_message）
             policy = await load_policy(self.cookie_id)
             mode = policy["mode"]
@@ -648,9 +764,32 @@ class AutoReplyService:
                 logger.info(f"【{self.cookie_id}】档位=全关人工接管，跳过票务查价")
                 return False
 
-            sender = str(send_user_id or "").strip()
-            receiver = str(self.cookie_id or "").strip()
-            allow_from = self._bridge_allow_set(cfg.ticket_bridge_send_allow_from)
+            # —— 人工接管优先：老板刚在这个会话说过话，机器一律闭嘴 ——
+            # 只对"买家来信"判断。自己/托管号发消息的分支里暂停是刚设置的，
+            # 那里再判会把白名单测试也拦掉。
+            if is_inbound and chat_id and pause_manager.is_chat_paused(chat_id, self.cookie_id):
+                remaining = pause_manager.get_remaining_pause_time(chat_id, self.cookie_id)
+                log_payload["process_status"] = "skipped"
+                log_payload["decision_reason"] = "human_takeover"
+                log_payload.setdefault("context_snapshot", {})["pause_remaining_seconds"] = remaining
+                logger.info(
+                    f"【{self.cookie_id}】会话 {chat_id} 已由人工接管，剩余 {remaining}s，"
+                    f"跳过票务查价（避免和人工抢话）"
+                )
+                return False
+
+            # —— 只在"像问票/问价"时才查价 ——
+            # 客户问发货、改地址、验票这些，不该触发报价；交给主流程或人工。
+            if is_inbound and not is_test_peer and not is_price_inquiry(message):
+                log_payload.setdefault("context_snapshot", {})["ticket_bridge"] = {
+                    "question": message, "skipped": "not_price_inquiry",
+                }
+                if mode == MODE_TICKET_ONLY and log_payload.get("decision_reason") in (None, "", "processing"):
+                    log_payload["process_status"] = "skipped"
+                    log_payload["decision_reason"] = "ticket_only_non_inquiry"
+                logger.debug(f"【{self.cookie_id}】不像问价，跳过票务查价: {message[:30]}")
+                return False
+
             # 托管号之间的非白名单方向直接跳过（比如保证有票自动回复的报价，
             # 又被樱花飞舞当成问价），避免把报价消息再查一次价、污染问价台记录。
             if sender and is_managed_account(sender) and sender not in allow_from:
@@ -681,23 +820,39 @@ class AutoReplyService:
                 except Exception:
                     pass
 
-            ticket = await ask_ticket(message, quote_hint=item_hint)
+            ticket = await ask_ticket(message, quote_hint=item_hint, account_id=receiver)
             if not ticket:
                 return False
             answer = str(ticket.get("answer") or ticket.get("reply") or "").strip()
             if not answer:
                 return False
 
-            allow_to = self._bridge_allow_set(cfg.ticket_bridge_send_allow_to)
-            # 真发四要素齐全 + 双向都在白名单里（且确实是对方发来的，不是自己）
+            # 真发条件：
+            # - 真实客户：档位 auto / ticket_only 就发；
+            # - 托管测试号：仍只走白名单方向，避免两个号来回自动对答。
+            is_managed_sender = bool(sender) and is_managed_account(sender)
+            if is_managed_sender:
+                can_real_send = bool(
+                    sender != receiver and sender in allow_from and receiver in allow_to
+                )
+            else:
+                can_real_send = bool(sender and sender != receiver)
             real_send = bool(
                 websocket is not None
                 and chat_id
-                and sender
-                and sender != receiver
-                and sender in allow_from
-                and receiver in allow_to
+                and can_real_send
+                and mode in (MODE_AUTO, MODE_TICKET_ONLY)
+                and not cfg.ticket_bridge_dry_run
             )
+
+            # auto 档 + AI 真的可用：问价交给 AI 去说（它拿的是同一份票务报价，
+            # 且有防编价闸门），桥这边只算价不发。否则模板会先抢答，AI 根本轮不上。
+            # 想让模板直接发、不让 AI 插手，把档位切到「只自动报价」即可。
+            if real_send and mode == MODE_AUTO and not is_managed_sender and await self._ai_will_handle(message):
+                real_send = False
+                log_payload["decision_reason"] = "deferred_to_ai"
+                log_payload.setdefault("context_snapshot", {})["ticket_bridge_deferred"] = "ai_enabled"
+                logger.info(f"【{self.cookie_id}】AI 会接这条消息，报价交给 AI 回复，模板不抢发")
 
             # —— 防风控：安全问卷 / 风控卡片命中即停 ——
             if is_risk_message(message):
@@ -724,6 +879,21 @@ class AutoReplyService:
             send_results = None
             final_answer = answer  # 默认原文；真发时经话术轮换后覆盖
             if real_send:
+                # —— 同会话重复报价冷却：客户连发三条，不连报三次同一个价 ——
+                _q = ticket.get("quote") if isinstance(ticket.get("quote"), dict) else {}
+                _fp = "|".join(str(x or "") for x in (
+                    ticket.get("level"), ticket.get("where"),
+                    ticket.get("faceValue"), _q.get("unit"), _q.get("total"),
+                ))
+                if not should_send_quote(self.cookie_id, chat_id or "", _fp, 20):
+                    log_payload["process_status"] = "skipped"
+                    log_payload["decision_reason"] = "duplicate_quote_cooldown"
+                    log_payload.setdefault("context_snapshot", {})["ticket_bridge"] = {
+                        "question": message, "answer": answer, "blocked_by": "duplicate_cooldown",
+                    }
+                    logger.info(f"【{self.cookie_id}】20 秒内已报过同一份报价，跳过重复发送")
+                    return False
+
                 # —— 防风控：限频（发送前）——
                 if not await check_rate_limit(self.cookie_id, policy["risk"].get("rate_per_min", 20)):
                     log_payload["decision_reason"] = "rate_limited"
@@ -740,13 +910,37 @@ class AutoReplyService:
                     logger.info(f"【{self.cookie_id}】防风控延迟结束，会话已被人工介入，放弃发送")
                     return False
 
-                # —— 防风控：话术轮换（价格原样，只换客套外壳）——
-                final_answer = rotate_answer(answer, policy["risk"], salt=sender)
+                # —— 话术轮换：优先用模板多套说法（价格只用票务给的数字）——
+                # 结构化的走模板；罗列/表格类模板会原样返回，再用首尾轮换兜一层。
+                final_answer = answer
+                if policy["risk"].get("rotate_enabled", True):
+                    try:
+                        from app.services.xianyu.quote_templates import build_template_reply
+                        final_answer = build_template_reply(
+                            ticket,
+                            key=f"{self.cookie_id}:{chat_id or sender}",
+                            question=message,
+                            custom=policy.get("quote_templates"),
+                        ) or rotate_answer(answer, policy["risk"], salt=sender)
+                    except Exception as _e:
+                        logger.debug(f"【{self.cookie_id}】模板话术生成失败，回退原文: {_e}")
+                        final_answer = rotate_answer(answer, policy["risk"], salt=sender)
                 log_payload.setdefault("context_snapshot", {})["risk_control"] = {
                     "delay_seconds": waited,
                     "rate_per_min": policy["risk"].get("rate_per_min"),
                     "rotated": final_answer != answer,
                 }
+
+                # —— AI 润色：把票务算死的报价交给 AI 说成人话 ——
+                # 价格闸门在引擎里锁死（AI 改价会被 guard_ticket_reply 拦回原文），
+                # 所以润色只改说法不改价。AI 没开/超时/失败一律回退模板，不影响发出。
+                # 真实客户走 auto 档时上面已让位给 AI 主流程，这里只会在
+                # ticket_only 档或测试号互发时命中——正是之前"AI 没生效"的场景。
+                polish_mode = "rule"
+                final_answer, polish_mode = await self._polish_ticket_reply_with_ai(
+                    message, final_answer, ticket, item_id, chat_id, sender
+                )
+                log_payload.setdefault("context_snapshot", {})["ticket_bridge_polish"] = polish_mode
 
                 send_results = await self._send_text_with_separator(
                     websocket=websocket,
@@ -761,6 +955,7 @@ class AutoReplyService:
                 log_payload["decision_reason"] = (
                     "ticket_bridge_sent" if sent else "ticket_bridge_send_failed"
                 )
+                log_payload["reply_text"] = final_answer
                 log_payload["send_result_json"] = send_results
                 logger.info(
                     f"【{receiver}】[票务桥-真发] 收到“{sender}”问价“{message}” -> "
@@ -833,29 +1028,55 @@ class AutoReplyService:
             myid = getattr(self.xianyu_instance, 'myid', self.cookie_id)
             self._merge_log_context(log_payload, myid=myid)
             _sender_id = str(send_user_id or "").strip()
-            _is_self_message = _sender_id == myid or (
+            # 只有"本账号自己发的"才算自己。别的托管号发来的消息不能算——
+            # 之前的写法把"对方是托管号"也当成自己发的，结果两个测试号互发时，
+            # 收消息的一方先把自己暂停 10 分钟，延迟结束就放弃发送，永远测不通。
+            _is_self_message = _sender_id == myid
+            # 别的托管号发来的（跨号回声 / 测试号互发）：既不是自己，也不是真买家。
+            # 不暂停、不走关键词和 AI，但让票务桥看一眼（白名单方向会真发）。
+            _is_managed_peer = (
                 _sender_id not in ("", "unknown")
+                and _sender_id != myid
                 and is_managed_account(_sender_id)
             )
             if _is_self_message:
-                # 手动发出消息。启用 AI 专用暂停时，仅暂停同买家同商品的 AI；
-                # 未启用时保留原有按会话暂停全部自动回复的行为。
+                # 先认回声：这条是机器人自己刚发出去的话被闲鱼推回来，
+                # 不能当"人工介入"，否则每自动回一句就把自己暂停 10 分钟。
+                if self._is_self_echo(chat_id, send_message):
+                    log_payload["process_status"] = "skipped"
+                    log_payload["decision_reason"] = "self_echo"
+                    return
+                # 手动发出消息。启用 AI 专用暂停时，额外按"买家+商品"精确暂停 AI；
+                # 但无论是否启用，都要暂停整会话的自动回复（含票务模板报价），
+                # 否则老板刚回完一句，模板机器人还会接着报一次价，等于跟人抢话。
                 log_payload["process_status"] = "skipped"
                 log_payload["decision_reason"] = "self_message"
-                ai_pause_enabled = await self._pause_ai_reply_after_manual_message(
+                await self._pause_ai_reply_after_manual_message(
                     chat_id, item_id, log_payload
                 )
-                if not ai_pause_enabled:
-                    pause_manager.pause_chat(chat_id, self.cookie_id)
-                # 两个托管账号互发（如樱花飞舞 -> 保证有票）也走到这里。
-                # 只有「确实是对面那个托管号发来的」才让票务桥看一眼：
-                # 命中白名单就真发，否则只记日志。
-                # 自己给真实客户发消息时 _sender_id == myid，直接跳过，
-                # 免得每条外发消息都白跑一次票务查价。
-                if _sender_id and _sender_id != myid:
+                pause_manager.pause_chat(chat_id, self.cookie_id)
+                return
+
+            if _is_managed_peer:
+                log_payload["process_status"] = "skipped"
+                log_payload["decision_reason"] = "managed_peer"
+                # 只放行配置里的"测试方向"（如 樱花飞舞 -> 保证有票）。
+                # 其它托管号消息当作跨号回声，直接丢弃，避免把 A 发给客户的
+                # 内容又拿去查一次价、再发给 A。
+                try:
+                    from app.core.config import get_settings as _gs
+                    _allow_from = {
+                        p.strip()
+                        for p in str(_gs().ticket_bridge_send_allow_from or "").split(",")
+                        if p.strip()
+                    }
+                except Exception:
+                    _allow_from = set()
+                if _sender_id in _allow_from:
                     await self._try_ticket_bridge_dry_run(
                         send_message, item_id, log_payload,
                         websocket=websocket, chat_id=chat_id, send_user_id=send_user_id,
+                        is_inbound=False,
                     )
                 return
 
@@ -871,8 +1092,8 @@ class AutoReplyService:
                 logger.info(f"【{self.cookie_id}】档位=全关(人工接管)，跳过所有自动回复")
                 return
 
-            # 票务问价桥：真实客户问价默认只记日志；只有命中白名单（测试号互发）才真发。
-            # 放在系统消息判断之前。传 websocket 仅用于白名单命中时的真发。
+            # 票务问价桥：真实客户问价，档位 auto/ticket_only 时算价并真发；
+            # 其余档位只记日志。放在系统消息判断之前。
             # 真发成功后直接收尾，避免主流程再走关键词/AI 自动回复造成双发。
             if await self._try_ticket_bridge_dry_run(
                 send_message, item_id, log_payload,
@@ -885,6 +1106,16 @@ class AutoReplyService:
                 log_payload["process_status"] = "skipped"
                 log_payload["decision_reason"] = "quote_only"
                 logger.info(f"【{self.cookie_id}】档位=只查价不回复，主流程跳过自动回复")
+                return
+
+            # ticket_only 档：只做模板报价。票务桥没发（不是问价 / 没查到价 /
+            # 人工已接管 / 冷却中）就一律闭嘴，不再走关键词、AI、默认回复。
+            if _mode == "ticket_only":
+                log_payload["process_status"] = "skipped"
+                log_payload["decision_reason"] = log_payload.get("decision_reason") or "ticket_only_skip"
+                logger.info(
+                    f"【{self.cookie_id}】档位=仅模板报价，非问价或未生成报价，不发送其他回复"
+                )
                 return
 
             # 2. 检查是否是系统消息（参照旧框架message_handler_core.py）
@@ -1263,6 +1494,71 @@ class AutoReplyService:
         except Exception as e:
             logger.warning(f"【{self.cookie_id}】回写发送状态异常 log_id={log_id}: {e}")
 
+    # ==================== 机器人回声识别 ====================
+
+    async def _is_ai_enabled_here(self) -> bool:
+        """当前账号此刻 AI 是否真的可用（开关 + Key 齐全 + 在时间段内）。"""
+        try:
+            from app.services.xianyu.ai_reply_engine import get_ai_reply_engine
+            async with async_session_maker() as s:
+                return await get_ai_reply_engine().is_ai_enabled(self.cookie_id, s)
+        except Exception as e:
+            logger.debug(f"【{self.cookie_id}】AI 启用状态查询失败，按未启用处理: {e}")
+            return False
+
+    async def _ai_will_handle(self, message: str) -> bool:
+        """这条消息 AI 是否真的会接。
+
+        决定票务桥要不要"让位给 AI"：只有 AI 确实会回，桥才不抢发；
+        否则（AI 关停 / 只报价档但客户没问价）桥必须自己发模板，不能两边都不回。
+        """
+        try:
+            from app.services.xianyu.ai_reply_engine import get_ai_reply_engine
+            from app.services.xianyu.reply_policy import is_price_inquiry, is_buy_intent
+            async with async_session_maker() as s:
+                engine = get_ai_reply_engine()
+                if not await engine.is_ai_enabled(self.cookie_id, s):
+                    return False
+                settings = await engine.get_ai_settings(self.cookie_id, s)
+            mode = str(settings.get("ai_chat_mode") or "quote_guide").strip().lower()
+            if mode == "off":
+                return False
+            if mode == "full":
+                return True
+            # 只报价 / 报价+引导：只在问价或明确要买时开口
+            return is_price_inquiry(message) or is_buy_intent(message)
+        except Exception as e:
+            logger.debug(f"【{self.cookie_id}】AI 介入判断失败，按不介入处理: {e}")
+            return False
+
+    def _mark_self_echo(self, chat_id: str, text: str) -> None:
+        """登记"这条是我自己机器人发出去的"，供 self message 回流时比对。"""
+        t = str(text or "").strip()
+        if not chat_id or not t:
+            return
+        key = (self.cookie_id, str(chat_id))
+        bucket = _self_echo.setdefault(key, [])
+        bucket.append((t, time.time()))
+        if len(bucket) > _SELF_ECHO_MAX:
+            del bucket[:-_SELF_ECHO_MAX]
+        if len(_self_echo) > 2000:
+            _self_echo.clear()
+
+    def _is_self_echo(self, chat_id: str, text: str) -> bool:
+        """这条 self message 是不是机器人自己刚发的？是就别当人工介入。"""
+        key = (self.cookie_id, str(chat_id))
+        bucket = _self_echo.get(key)
+        if not bucket:
+            return False
+        t = str(text or "").strip()
+        now = time.time()
+        alive = [(s, ts) for s, ts in bucket if now - ts <= _SELF_ECHO_TTL]
+        if alive:
+            _self_echo[key] = alive
+        else:
+            _self_echo.pop(key, None)
+        return any(s == t for s, _ in alive)
+
     async def _send_text_with_separator(
         self,
         websocket,
@@ -1294,6 +1590,8 @@ class AutoReplyService:
                     content=msg,
                 )
                 send_results.append(result or self._build_empty_send_result("text", msg))
+                if not result or result.get("success"):
+                    self._mark_self_echo(chat_id, msg)
                 logger.info(f"【{self.cookie_id}】发送文本回复 {i+1}/{len(messages)}: {msg[:50]}...")
                  
                 # 多条消息之间添加短暂延迟
@@ -1308,6 +1606,8 @@ class AutoReplyService:
                 content=text,
             )
             send_results.append(result or self._build_empty_send_result("text", text))
+            if not result or result.get("success"):
+                self._mark_self_echo(chat_id, text)
             logger.info(f"【{self.cookie_id}】发送文本回复: {text[:50]}...")
 
         return send_results
@@ -2397,6 +2697,26 @@ class AutoReplyService:
                 return None
 
             ai_settings = await ai_engine.get_ai_settings(self.cookie_id, session)
+            # —— AI 介入深度：决定这条消息 AI 到底该不该开口 ——
+            ai_chat_mode = str(ai_settings.get("ai_chat_mode") or "quote_guide").strip().lower()
+            if ai_chat_mode not in ("off", "quote_only", "quote_guide", "full"):
+                ai_chat_mode = "quote_guide"
+            if ai_chat_mode == "off":
+                logger.info(f"【{self.cookie_id}】AI 介入档位=关停，交给模板/关键词")
+                if reply_trace is not None:
+                    reply_trace.setdefault("context_snapshot", {})["ai_skipped"] = "chat_mode_off"
+                return None
+            if ai_chat_mode != "full":
+                from app.services.xianyu.reply_policy import is_price_inquiry, is_buy_intent
+                if not (is_price_inquiry(send_message) or is_buy_intent(send_message)):
+                    logger.info(
+                        f"【{self.cookie_id}】AI 介入档位={ai_chat_mode}，非问价消息不接: {send_message[:24]}"
+                    )
+                    if reply_trace is not None:
+                        reply_trace.setdefault("context_snapshot", {})["ai_skipped"] = "chat_mode_scope"
+                    return None
+            if reply_trace is not None:
+                reply_trace.setdefault("context_snapshot", {})["ai_chat_mode"] = ai_chat_mode
             if ai_settings.get("manual_reply_ai_pause_enabled"):
                 pause_minutes = int(ai_settings.get("manual_reply_ai_pause_minutes", 10) or 10)
                 remaining = pause_manager.get_remaining_ai_pause_time(
@@ -2462,7 +2782,56 @@ class AutoReplyService:
 
             if reply_trace is not None:
                 reply_trace.setdefault("context_snapshot", {})["ai_item_info"] = item_info
-            
+
+            # —— 票务报价注入 ——
+            # 客户问价时，价格必须由票务系统算，AI 只负责说人话。
+            # 优先复用同一条消息里票务桥已经查到的结果（避免重复请求），没有就现查。
+            ticket_quote: Optional[Dict[str, Any]] = None
+            try:
+                from app.core.config import get_settings as _get_ws_settings
+                if _get_ws_settings().ticket_bridge_enabled:
+                    snapshot = {}
+                    if reply_trace is not None:
+                        snapshot = (reply_trace.get("context_snapshot") or {}).get("ticket_bridge") or {}
+                    if snapshot.get("answer") or snapshot.get("raw_answer"):
+                        ticket_quote = {
+                            "reply": snapshot.get("raw_answer") or snapshot.get("answer"),
+                            "answer": snapshot.get("answer"),
+                            "level": snapshot.get("level"),
+                            "quote": snapshot.get("quote"),
+                            "matched_template": snapshot.get("matched_template"),
+                            "_from": "bridge_cache",
+                        }
+                        logger.info(
+                            f"【{self.cookie_id}】AI 复用票务桥报价: {ticket_quote.get('reply')}"
+                        )
+                    else:
+                        from app.services.xianyu.ticket_price_bridge import ask_ticket
+                        hint = str(item_info.get("title") or "")
+                        ticket_quote = await ask_ticket(
+                            send_message, quote_hint=hint, account_id=self.cookie_id
+                        )
+                        if ticket_quote:
+                            ticket_quote["_from"] = "ai_prefetch"
+                            logger.info(
+                                f"【{self.cookie_id}】AI 现查票务报价: level={ticket_quote.get('level')}, "
+                                f"reply={str(ticket_quote.get('reply'))[:60]}"
+                            )
+                        else:
+                            # 票务没查到：明确告诉 AI「没有价格来源」，禁止它自己编
+                            ticket_quote = {"_no_source": True, "_from": "ai_prefetch"}
+                            logger.info(f"【{self.cookie_id}】票务无匹配报价，AI 进入禁止报价模式")
+                    if reply_trace is not None:
+                        reply_trace.setdefault("context_snapshot", {})["ai_ticket_quote"] = {
+                            "source": ticket_quote.get("_from"),
+                            "level": ticket_quote.get("level"),
+                            "reply": ticket_quote.get("reply"),
+                            "no_source": bool(ticket_quote.get("_no_source")),
+                        }
+            except Exception as e:
+                logger.warning(f"【{self.cookie_id}】AI 取票务报价失败（AI 将禁止报价）: {e}")
+                ticket_quote = {"_no_source": True, "_from": "error"}
+
             reply = await ai_engine.generate_reply(
                 message=send_message,
                 item_info=item_info,
@@ -2472,6 +2841,8 @@ class AutoReplyService:
                 item_id=item_id or "",
                 db_session=session,
                 skip_wait=True,
+                ticket_quote=ticket_quote,
+                chat_mode=ai_chat_mode,
             )
             
             if reply:

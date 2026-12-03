@@ -20,6 +20,9 @@ from . import (
     auth,
     auto_rate,
     ticket_bridge,
+    owned_tickets,
+    quote_templates,
+    ai_playbook,
     blacklist,
     captcha,
     cards,
@@ -215,6 +218,13 @@ api_router.include_router(chat_customer_order.router, tags=["在线聊天(新)�
 api_router.include_router(version.router, tags=["版本检测"])  # 已定义prefix="/version"
 # 服务间内部接口（X-Internal-Token 鉴权，供 websocket / scheduler 回调）
 api_router.include_router(internal_chat_push.router, tags=["内部接口"])  # 已定义prefix="/internal"
+
+# 自有票库存（老板手上现货，优先卖）
+api_router.include_router(owned_tickets.router, tags=["自有票库存"])  # 已定义prefix="/owned-tickets"
+
+# 报价话术模板（自定义话术，存账号 metadata）
+api_router.include_router(quote_templates.router, tags=["话术模板"])  # 已定义prefix="/quote-templates"
+api_router.include_router(ai_playbook.router, tags=["AI规则书"])  # 已定义prefix="/ai-playbook"
 
 
 __all__ = ["api_router"]

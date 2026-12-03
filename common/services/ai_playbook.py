@@ -1,0 +1,452 @@
+"""AI 规则书：把写死在程序里的身份、语气、条条框框，变成老板能改的东西。
+
+分三层，越往下越硬：
+
+1. 身份 + 风格 + 字数：随便改。
+2. 可调规则（引导下单、客服腔、砍价、表情……）：可以关、可以改文字。
+3. 底线规则（价格只能来自本次报价、不许编场次、不许提成本、不许打包票）：
+   只读。这几条一旦被删，AI 就会自己编价格，赔的是真金白银，所以锁死。
+
+没有规则书的老账号，引擎仍走原来的硬编码人设，行为不变。
+"""
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional
+
+MAX_IDENTITY = 1200
+MAX_STYLE = 600
+MAX_EXTRA_RULES = 30
+MAX_EXTRA_RULE_LEN = 200
+MAX_BANNED = 50
+MAX_BANNED_LEN = 12
+MIN_CHARS = 20
+MAX_CHARS = 160
+
+DEFAULT_IDENTITY = (
+    "你是闲鱼上一个真实卖演出票的票务，自己手里有票、也在同行群里调票。"
+)
+
+DEFAULT_STYLE = "说话像微信上打字：口语、简短、直接，不用书面语，不端着。"
+
+# 底线规则：只读。UI 上打锁，不给开关。
+LOCKED_RULES: List[Dict[str, str]] = [
+    {
+        "key": "price_source",
+        "text": "价格只能来自【本次报价】：数字、票面、位置必须完全一致，不许打折、加价、凑整或编造。",
+    },
+    {
+        "key": "no_invent",
+        "text": "报价里没出现的日期、票面、区域、场次，一律不许报价，只能说“这个我帮你确认下”，绝不拿别的场次糊弄。",
+    },
+    {
+        "key": "no_internal",
+        "text": "绝不提成本、进价、拿货价、同行价、加价、毛利、利润、票源、群、后台、AI 这些内部信息。",
+    },
+    {
+        "key": "no_promise",
+        "text": "不承诺“保证有票”“百分百真票”“绝对能进场”，也不承诺具体发货时间。",
+    },
+]
+
+# 可调规则：能关、能改文案。text 是给 AI 看的原话，label 是给人看的名字。
+EDITABLE_RULES: List[Dict[str, Any]] = [
+    {
+        "key": "guide_close",
+        "label": "报完价引导下单",
+        "default": True,
+        "text": "报完价顺势推一句：让客户直接拍下，或问“要几张、留个手机号”。",
+    },
+    {
+        "key": "one_question",
+        "label": "一次只问一个问题",
+        "default": True,
+        "text": "信息不全就先问清楚，一次只问一个问题，不连着盘问。",
+    },
+    {
+        "key": "no_service_tone",
+        "label": "不用客服腔",
+        "default": True,
+        "text": "不说“亲”“您好”“请问有什么可以帮您”这类客服腔。",
+    },
+    {
+        "key": "no_repeat",
+        "label": "不复述、不分点",
+        "default": True,
+        "text": "不复述客户原话，不分点列条，不客套开场。",
+    },
+    {
+        "key": "bargain",
+        "label": "砍价不松口",
+        "default": True,
+        "text": "客户砍价就说已经是这个价、少不了，或“我去问下能不能再让点”，绝不自己降价。",
+    },
+    {
+        "key": "off_topic",
+        "label": "没把握就说确认下",
+        "default": True,
+        "text": "问到取票、物流、真假、座位图这类没把握的，只回“我帮你确认下”，不展开承诺。",
+    },
+    {
+        "key": "emoji",
+        "label": "允许带 1 个表情",
+        "default": False,
+        "text": "最多带一个表情，别堆表情。",
+    },
+    {
+        "key": "address",
+        "label": "可以对客户带称呼",
+        "default": False,
+        "text": "可以叫客户“哥”“姐”，不用“亲”“宝”“小主”。",
+    },
+]
+
+EDITABLE_MAP = {item["key"]: item for item in EDITABLE_RULES}
+
+# 风格预设：不是模板引擎，只是让老板一键起步，改完仍是自由文本。
+STYLE_PRESETS: List[Dict[str, str]] = [
+    {
+        "label": "微信口语",
+        "text": "说话像微信上打字：口语、简短、直接，不用书面语，不端着。",
+    },
+    {
+        "label": "干脆利落",
+        "text": "说话干脆，能一句说完不说两句，不寒暄、不铺垫，直接给结论。",
+    },
+    {
+        "label": "热情一点",
+        "text": "语气热络一点，像熟人帮忙找票，可以带点语气词，但不腻、不刷屏。",
+    },
+    {
+        "label": "稳重专业",
+        "text": "语气稳，像个做了很多年的老票务，不夸张、不吆喝，把信息说准。",
+    },
+]
+
+
+def default_playbook() -> Dict[str, Any]:
+    """全新规则书（账号没配过时用这个，不落库也能直接渲染）。"""
+    return {
+        "identity": DEFAULT_IDENTITY,
+        "style": DEFAULT_STYLE,
+        "max_chars": 40,
+        "editable": {
+            item["key"]: {"enabled": bool(item["default"]), "text": item["text"]}
+            for item in EDITABLE_RULES
+        },
+        "extra_rules": [],
+        "banned_phrases": [],
+    }
+
+
+def _clip(value: Any, limit: int) -> str:
+    text = str(value or "").strip()
+    return text[:limit]
+
+
+def normalize_playbook(raw: Any) -> Dict[str, Any]:
+    """把前端/数据库里的散装数据洗成固定结构，脏数据一律降级不报错。"""
+    base = default_playbook()
+    if not isinstance(raw, dict):
+        return base
+
+    identity = _clip(raw.get("identity"), MAX_IDENTITY)
+    style = _clip(raw.get("style"), MAX_STYLE)
+    base["identity"] = identity or DEFAULT_IDENTITY
+    base["style"] = style or DEFAULT_STYLE
+
+    try:
+        chars = int(raw.get("max_chars") or 40)
+    except Exception:
+        chars = 40
+    base["max_chars"] = max(MIN_CHARS, min(MAX_CHARS, chars))
+
+    editable_raw = raw.get("editable")
+    if isinstance(editable_raw, dict):
+        for key, item in editable_raw.items():
+            if key not in EDITABLE_MAP or not isinstance(item, dict):
+                continue
+            default_text = EDITABLE_MAP[key]["text"]
+            text = _clip(item.get("text"), MAX_EXTRA_RULE_LEN) or default_text
+            base["editable"][key] = {
+                "enabled": bool(item.get("enabled", EDITABLE_MAP[key]["default"])),
+                "text": text,
+            }
+    elif isinstance(editable_raw, list):
+        # 兼容前端只传启用列表：["guide_close", "bargain"]
+        enabled_keys = {str(k) for k in editable_raw}
+        for key, item in base["editable"].items():
+            item["enabled"] = key in enabled_keys
+
+    extra = raw.get("extra_rules")
+    if isinstance(extra, list):
+        cleaned: List[str] = []
+        for item in extra:
+            text = _clip(item, MAX_EXTRA_RULE_LEN)
+            if text:
+                cleaned.append(text)
+            if len(cleaned) >= MAX_EXTRA_RULES:
+                break
+        base["extra_rules"] = cleaned
+    elif isinstance(extra, str):
+        base["extra_rules"] = [
+            _clip(line.strip(" -·\t"), MAX_EXTRA_RULE_LEN)
+            for line in extra.splitlines()
+            if line.strip()
+        ][:MAX_EXTRA_RULES]
+
+    banned = raw.get("banned_phrases")
+    if isinstance(banned, list):
+        cleaned_words: List[str] = []
+        for item in banned:
+            word = _clip(item, MAX_BANNED_LEN)
+            if word and word not in cleaned_words:
+                cleaned_words.append(word)
+            if len(cleaned_words) >= MAX_BANNED:
+                break
+        base["banned_phrases"] = cleaned_words
+    elif isinstance(banned, str):
+        parts = [p.strip() for p in banned.replace("，", ",").replace("、", ",").split(",")]
+        base["banned_phrases"] = [p for p in parts if p][:MAX_BANNED]
+
+    return base
+
+
+def is_blank_playbook(raw: Any) -> bool:
+    """判断账号是否真的配过规则书（没配过就走老逻辑）。"""
+    if not isinstance(raw, dict):
+        return True
+    for key in ("identity", "style"):
+        if str(raw.get(key) or "").strip():
+            return False
+    if raw.get("extra_rules") or raw.get("banned_phrases"):
+        return False
+    if isinstance(raw.get("editable"), (dict, list)) and raw.get("editable"):
+        return False
+    return True
+
+
+def build_playbook_sections(
+    playbook: Any, chat_mode: str = "quote_guide"
+) -> List[Dict[str, Any]]:
+    """把规则书拆成分段文本，给后端拼 prompt、给前端做「它收到了什么」的展示。"""
+    pb = normalize_playbook(playbook)
+    mode = str(chat_mode or "quote_guide").strip().lower()
+    quote_only = mode == "quote_only"
+
+    sections: List[Dict[str, Any]] = []
+
+    identity_lines = [pb["identity"]]
+    if pb["style"]:
+        identity_lines.append(pb["style"])
+    identity_lines.append(f"每句话控制在 {pb['max_chars']} 字以内，1-2 句说完。")
+    sections.append(
+        {
+            "key": "identity",
+            "title": "它是谁 / 怎么说话",
+            "text": "\n".join(identity_lines),
+            "locked": False,
+        }
+    )
+
+    sections.append(
+        {
+            "key": "locked",
+            "title": "底线规则（锁死，不能改）",
+            "text": "\n".join(
+                f"{idx}. {item['text']}" for idx, item in enumerate(LOCKED_RULES, 1)
+            ),
+            "locked": True,
+        }
+    )
+
+    rule_lines: List[str] = []
+    for item in EDITABLE_RULES:
+        state = pb["editable"].get(item["key"]) or {}
+        if not state.get("enabled"):
+            continue
+        if item["key"] == "guide_close" and quote_only:
+            # 只报价档位不引导下单，开关打开也不生效
+            continue
+        rule_lines.append(f"- {state.get('text') or item['text']}")
+    if quote_only:
+        rule_lines.append("- 这一档只报价：报完就结束，不引导下单，不问“要几张”，不推销。")
+    if rule_lines:
+        sections.append(
+            {
+                "key": "rules",
+                "title": "行为准则（你改过的）",
+                "text": "\n".join(rule_lines),
+                "locked": False,
+            }
+        )
+
+    if pb["extra_rules"]:
+        sections.append(
+            {
+                "key": "extra",
+                "title": "老板额外交代",
+                "text": "\n".join(f"- {rule}" for rule in pb["extra_rules"]),
+                "locked": False,
+            }
+        )
+
+    if pb["banned_phrases"]:
+        sections.append(
+            {
+                "key": "banned",
+                "title": "这些词不许出现",
+                "text": "、".join(pb["banned_phrases"]),
+                "locked": False,
+            }
+        )
+
+    return sections
+
+
+def render_playbook(playbook: Any, chat_mode: str = "quote_guide") -> str:
+    """拼成一段能直接塞进 system prompt 的文本。"""
+    blocks: List[str] = []
+    for section in build_playbook_sections(playbook, chat_mode):
+        if section["key"] == "identity":
+            blocks.append(section["text"])
+        else:
+            blocks.append(f"【{section['title']}】\n{section['text']}")
+    return "\n\n".join(blocks)
+
+
+def rules_catalog() -> Dict[str, Any]:
+    """给前端 / 后端预览用的规则清单。"""
+    return {
+        "locked": LOCKED_RULES,
+        "editable": [
+            {
+                "key": item["key"],
+                "label": item["label"],
+                "text": item["text"],
+                "default": item["default"],
+            }
+            for item in EDITABLE_RULES
+        ],
+        "style_presets": STYLE_PRESETS,
+        "limits": {
+            "max_identity": MAX_IDENTITY,
+            "max_style": MAX_STYLE,
+            "max_extra_rules": MAX_EXTRA_RULES,
+            "max_extra_rule_len": MAX_EXTRA_RULE_LEN,
+            "max_banned": MAX_BANNED,
+            "max_banned_len": MAX_BANNED_LEN,
+            "min_chars": MIN_CHARS,
+            "max_chars": MAX_CHARS,
+        },
+        "defaults": {
+            "identity": DEFAULT_IDENTITY,
+            "style": DEFAULT_STYLE,
+            "max_chars": 40,
+        },
+    }
+
+
+def banned_phrases_hit(text: str, playbook: Any) -> Optional[str]:
+    """检查回复里有没有老板禁用的词，命中就返回那个词。"""
+    pb = normalize_playbook(playbook)
+    content = str(text or "")
+    for word in pb["banned_phrases"]:
+        if word and word in content:
+            return word
+    return None
+
+
+def render_ticket_quote(quote: Any, question: str = "") -> str:
+    """把票务 /api/ask 的结果变成 prompt 里唯一的价格来源。
+
+    websocket 引擎和后台试跑共用这一段，避免两边报价口径不一致。
+    """
+    if not isinstance(quote, dict) or quote.get("_no_source"):
+        return (
+            "【本次报价】\n"
+            "（没有查到可出票源）禁止报任何价格、禁止编造场次和库存。"
+            "客户问价也只能说类似“这个我帮你确认下，稍等我回你”。"
+        )
+
+    reply = str(quote.get("reply") or quote.get("answer") or "").strip()
+    level = str(quote.get("level") or "")
+    money = quote.get("quote") if isinstance(quote.get("quote"), dict) else {}
+
+    lines = [f"客户问题：{question}"] if question else []
+    if reply:
+        # 只把现成话术当「参考说法」，不当标准答案。之前写的是"可复述，不许改意思"，
+        # 模型就直接照抄，导致「走 AI 和没走 AI 回复一模一样」。
+        # 现在明确要求：用你自己的话说，只有数字/票面/位置不能变。
+        lines.append(f"参考话术（仅供理解，别照抄，用你自己的口吻重写）：{reply}")
+    lines.append(f"可报性：{level or 'unknown'}")
+    if money:
+        unit = money.get("unit")
+        total = money.get("total")
+        qty = money.get("qty")
+        if unit is not None:
+            lines.append(f"对客单价：{unit} 元/张")
+        if qty:
+            lines.append(f"本次数量：{qty} 张" + (f"，总价：{total} 元" if total else ""))
+    if quote.get("faceValue"):
+        lines.append(f"票面：{quote['faceValue']} 元")
+    if quote.get("where"):
+        lines.append(f"位置：{quote['where']}")
+
+    if level == "no":
+        lines.append("结论=没有：如实说没看到这个票，可以帮客户盯着，绝不许报任何价格。")
+    elif level in ("maybe", "near"):
+        lines.append(
+            "结论=不确定或只能推荐相近位置：必须保留“我确认下/要不要”的不确定语气，"
+            "不能拍胸口保证就是这个位置这个价。"
+        )
+    elif level == "yes":
+        lines.append("结论=确定有：可以直接报这个价，并引导客户拍下。")
+    return "【本次报价（唯一价格来源）】\n" + "\n".join(lines)
+
+
+def build_sample_quote(
+    date: str = "",
+    face: str = "",
+    price: Any = None,
+    where: str = "",
+    level: str = "yes",
+) -> Dict[str, Any]:
+    """后台试跑用的模拟报价：老板填日期/票面/价格/位置，拼成票务那套结构。"""
+    date = _clip(date, 40)
+    face = _clip(face, 20)
+    where = _clip(where, 60)
+    lv = str(level or "yes").strip().lower()
+    if lv not in ("yes", "maybe", "near", "no"):
+        lv = "yes"
+
+    try:
+        price_num = int(float(price)) if price not in (None, "") else 0
+    except Exception:
+        price_num = 0
+
+    if lv == "no":
+        return {
+            "reply": f"{date} {face}的没看到有票".strip(),
+            "level": "no",
+            "quote": {},
+            "faceValue": int(face) if str(face).isdigit() else None,
+            "where": where,
+        }
+
+    head = " ".join(p for p in (date, f"{face}的" if face else "") if p).strip()
+    bits = [head] if head else []
+    if price_num:
+        bits.append(f"{price_num}一张")
+    if where:
+        bits.append(where)
+    reply = "，".join(bits) or "有票"
+    if lv in ("maybe", "near"):
+        reply = f"{reply}，这个我得再跟你确认下"
+
+    return {
+        "reply": reply,
+        "level": lv,
+        "quote": {"unit": price_num, "qty": 1, "total": price_num} if price_num else {},
+        "faceValue": int(face) if str(face).isdigit() else None,
+        "where": where,
+    }

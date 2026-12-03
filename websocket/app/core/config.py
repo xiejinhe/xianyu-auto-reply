@@ -82,6 +82,12 @@ class WebSocketConfig(BaseConfig):
         default="", alias="TICKET_BRIDGE_SEND_ALLOW_TO"
     )
 
+    # 票务桥真发前是否让 AI 润色：把确定报价交给 AI 说成人话，
+    # 价格由引擎的闸门锁死（改价会被拦回原文）。关掉则直接发模板话术。
+    ticket_bridge_ai_polish: bool = Field(
+        default=True, alias="TICKET_BRIDGE_AI_POLISH"
+    )
+
     # 静态文件目录（共享）
     static_dir: str = Field(default="static", alias="STATIC_DIR")
 

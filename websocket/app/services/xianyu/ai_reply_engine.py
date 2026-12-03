@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, List, Optional
@@ -26,6 +27,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from common.db.session import async_session_maker
 from common.models.xy_account import XYAccount
 from common.models.ai_chat_message import AIChatMessage
+from common.services.ai_chat_modes import AI_CHAT_MODE_RULES, AI_CHAT_MODES
+from common.services.ai_playbook import (
+    banned_phrases_hit,
+    is_blank_playbook,
+    normalize_playbook,
+    render_playbook,
+    render_ticket_quote,
+)
 from app.services.xianyu.resource_manager import pause_manager
 from common.services.ai_provider_service import (
     DEFAULT_AI_BASE_URL,
@@ -91,6 +100,176 @@ class AIReplyEngine:
 回答重点：商品介绍、物流、售后等常见问题。
 注意：结合商品信息，给出实用建议。"""
         }
+
+        # 带票务报价时的默认人设：真实卖票的人，不是客服机器人
+        self.ticket_sales_prompt = """你是闲鱼上一个真实卖演出票的票务，自己手里有票、也在同行群里调票。
+说话像微信上打字：口语、简短、直接，1-2 句，40 字以内。
+客户问价，你就报准价，再自然推一把下单；客户没问价，就别硬塞价格。
+绝不提"我是AI""系统""后台"，也不说"亲""您好，请问有什么可以帮您"这种客服腔。"""
+
+    # 票务防编价硬规则：拼在 system prompt 最后，优先级高于人设
+    TICKET_HARD_RULES = """【票务硬规则（最高优先级，任何情况下不得违反）】
+0. 说得像真人：把【本次报价】里的事实用你自己的话重新组织一遍，不要照抄参考话术的原句。
+   数字、票面、日期、位置必须一字不差，但句子顺序、语气、用词要自然变化，1-2 句、40 字以内。
+   照抄参考话术等于没干活。
+1. 价格只能来自下面的【本次报价】，数字、票面、位置必须与之完全一致；不许打折、加价、凑整或编造。
+2. 报价里没出现的日期/票面/区域/场次，一律不许报价，只能说"这个我帮你确认下"，绝不许拿别的场次价格糊弄客户。
+3. 绝不提成本、进价、拿货价、同行价、加价、毛利、利润、票源、群、后台、AI 这些内部信息。
+4. 客户提到的日期/票面/区域/张数要逐项对上；信息不全就先问清楚，一次只问一个问题。
+5. 不承诺"保证有票""百分百真票""绝对能进场"，也不承诺具体发货时间。
+{closing}
+7. 不要复述客户原话，不要客套开场，不要分点列条。"""
+
+    # 报价后是否引导下单，由 AI 介入档位决定（避免"只报价"档被硬规则逼着推销）
+    CLOSING_GUIDE = "6. 报完价顺势引导下单：让客户闲鱼直接拍下，或问\"要几张、留个手机号\"。"
+    CLOSING_QUOTE_ONLY = "6. 报完价就结束，不要引导下单，不要问\"要几张\"，不要推销。"
+
+    # 价格/成本相关词：AI 说出来就说明它跑偏了，直接回退确定性报价
+    TICKET_FORBIDDEN_WORDS = (
+        "成本", "进价", "拿货价", "同行价", "加价", "毛利", "利润", "内部价", "票源",
+    )
+    _PRICE_RE = re.compile(
+        r"[¥￥]\s*(\d{2,6})"
+        r"|(\d{2,6})\s*(?:元|块)"
+        r"|(\d{3,6})\s*(?:一张|张|/张|每张)"
+    )
+    # 裸数字也要盯：AI 常写「1600 给你」不带单位。年份（19xx/20xx）不算价格。
+    _BARE_NUM_RE = re.compile(r"(?<![\d.])(\d{3,6})(?![\d.])")
+
+    def _extract_prices(self, text: str) -> set:
+        """从文本里抠出「价格样」的数字，用于判断 AI 有没有改价。"""
+        out = set()
+        for m in self._PRICE_RE.finditer(text or ""):
+            raw = next((g for g in m.groups() if g), None)
+            if raw and raw.isdigit():
+                out.add(int(raw))
+        for m in self._BARE_NUM_RE.finditer(text or ""):
+            num = int(m.group(1))
+            if 1900 <= num <= 2035:  # 年份，不当价格
+                continue
+            out.add(num)
+        return out
+
+    def build_ticket_quote_block(self, quote: Any, question: str) -> str:
+        """把票务 /api/ask 的结果变成 prompt 里唯一的价格来源。"""
+        return render_ticket_quote(quote, question)
+
+    def compose_system_prompt(
+        self,
+        intent: str,
+        custom_prompts: Any,
+        persona: str,
+        ticket_quote: Optional[Dict[str, Any]],
+        question: str,
+        chat_mode: str = "quote_guide",
+        playbook: Any = None,
+    ) -> str:
+        """拼系统提示。
+
+        顺序：规则书（或老的人设）→ 底线规则 → 本次报价 → 介入深度。
+
+        老板配过「AI 规则书」时，身份/风格/行为准则全由规则书决定，
+        程序里只保留底线规则和本次报价两块不能让模型碰的东西。
+        """
+        parts: List[str] = []
+        use_playbook = not is_blank_playbook(playbook)
+
+        if use_playbook:
+            parts.append(render_playbook(playbook, chat_mode))
+        else:
+            base = ""
+            if isinstance(custom_prompts, dict):
+                base = str(custom_prompts.get(intent) or "").strip()
+            if not base and isinstance(custom_prompts, str) and custom_prompts.strip():
+                base = custom_prompts.strip()
+            if not base:
+                # 卖票账号：有报价，或 AI 全程接管时，都用"卖票的人"这个人设，
+                # 不要退回通用电商客服腔（"亲，请问有什么可以帮您"）
+                if ticket_quote is not None or chat_mode == "full":
+                    base = self.ticket_sales_prompt
+                else:
+                    base = self.default_prompts.get(intent, self.default_prompts["default"])
+            parts.append(base)
+            if persona:
+                parts.append("【人设与说话风格（必须遵守）】\n" + persona.strip())
+
+        if ticket_quote is not None or not use_playbook:
+            if not use_playbook:
+                # 老逻辑：底线规则写死在代码里
+                closing = (
+                    self.CLOSING_QUOTE_ONLY if chat_mode == "quote_only" else self.CLOSING_GUIDE
+                )
+                parts.append(self.TICKET_HARD_RULES.replace("{closing}", closing))
+        if ticket_quote is not None:
+            parts.append(self.build_ticket_quote_block(ticket_quote, question))
+        # 介入深度放最后：覆盖前面的"顺势引导下单"等默认倾向
+        rule = AI_CHAT_MODE_RULES.get(chat_mode)
+        if rule:
+            parts.append(rule)
+        return "\n\n".join(parts)
+
+    def guard_ticket_reply(
+        self,
+        reply: str,
+        ticket_quote: Optional[Dict[str, Any]],
+        playbook: Any = None,
+    ) -> tuple[str, bool, str]:
+        """AI 回复落地前的一道闸：改价了/提内部信息了/说了禁用词，就退回确定性报价。
+
+        Returns:
+            (final_reply, passed, reason)
+        """
+        text = (reply or "").strip()
+        if not text:
+            return text, True, ""
+
+        # 老板自己配的禁用词：命中就尽量换成票务给的原文，换不了就只记日志不拦
+        hit_word = banned_phrases_hit(text, playbook)
+        if hit_word:
+            fallback = ""
+            if isinstance(ticket_quote, dict):
+                fallback = str(ticket_quote.get("reply") or ticket_quote.get("answer") or "").strip()
+            if fallback:
+                return fallback, False, f"banned_phrase:{hit_word}"
+            logger.warning(f"AI 回复命中禁用词「{hit_word}」，但本次没有可回退的报价，仍按原文发送")
+
+        if not isinstance(ticket_quote, dict):
+            return text, True, ""
+
+        for word in self.TICKET_FORBIDDEN_WORDS:
+            if word in text:
+                fallback = str(ticket_quote.get("reply") or ticket_quote.get("answer") or "").strip()
+                if fallback:
+                    return fallback, False, f"forbidden_word:{word}"
+
+        if ticket_quote.get("_no_source"):
+            fallback = str(ticket_quote.get("reply") or "").strip()
+            if fallback:
+                return fallback, False, "quoted_without_source"
+            return "这个我帮你确认下，稍等我回你", False, "quoted_without_source"
+
+        allowed = self._extract_prices(str(ticket_quote.get("reply") or ""))
+        allowed |= self._extract_prices(str(ticket_quote.get("answer") or ""))
+        money = ticket_quote.get("quote") if isinstance(ticket_quote.get("quote"), dict) else {}
+        for key in ("unit", "total"):
+            try:
+                if money.get(key):
+                    allowed.add(int(money[key]))
+            except Exception:
+                pass
+        try:
+            if ticket_quote.get("faceValue"):
+                allowed.add(int(ticket_quote["faceValue"]))
+        except Exception:
+            pass
+
+        bad = [p for p in self._extract_prices(text) if p not in allowed]
+        if bad:
+            fallback = str(ticket_quote.get("reply") or ticket_quote.get("answer") or "").strip()
+            if fallback:
+                return fallback, False, f"price_mismatch:{bad[0]}"
+        return text, True, ""
+
     
     def _normalize_text(self, value: Any) -> str:
         if value is None:
@@ -415,6 +594,9 @@ class AIReplyEngine:
             "max_discount_percent": 10,
             "max_discount_amount": 100,
             "custom_prompts": "",
+            "ai_persona": "",
+            "ai_playbook": {},
+            "ai_chat_mode": "quote_guide",
             "ai_time_range_start": "",
             "ai_time_range_end": "",
             "manual_reply_ai_pause_enabled": False,
@@ -437,6 +619,14 @@ class AIReplyEngine:
         payload["max_discount_percent"] = int(payload.get("max_discount_percent") or 10)
         payload["max_discount_amount"] = int(payload.get("max_discount_amount") or 100)
         payload["custom_prompts"] = payload.get("custom_prompts") or ""
+        payload["ai_persona"] = str(payload.get("ai_persona") or "")[:2000]
+        # 没配过规则书就留空，保持老的人设/自定义提示词逻辑；配过才落完整结构
+        raw_playbook = payload.get("ai_playbook")
+        payload["ai_playbook"] = (
+            {} if is_blank_playbook(raw_playbook) else normalize_playbook(raw_playbook)
+        )
+        chat_mode = str(payload.get("ai_chat_mode") or "quote_guide").strip().lower()
+        payload["ai_chat_mode"] = chat_mode if chat_mode in AI_CHAT_MODES else "quote_guide"
         payload["ai_time_range_start"] = payload.get("ai_time_range_start") or ""
         payload["ai_time_range_end"] = payload.get("ai_time_range_end") or ""
         payload["manual_reply_ai_pause_enabled"] = bool(
@@ -715,6 +905,8 @@ class AIReplyEngine:
         item_id: str,
         db_session: AsyncSession,
         skip_wait: bool = False,
+        ticket_quote: Optional[Dict[str, Any]] = None,
+        chat_mode: Optional[str] = None,
     ) -> Optional[str]:
         """生成AI回复
         
@@ -727,9 +919,8 @@ class AIReplyEngine:
             item_id: 商品ID
             db_session: 数据库会话
             skip_wait: 是否跳过等待（默认False）
-            
-        Returns:
-            AI回复或None
+            ticket_quote: 票务系统本次报价（传入后 AI 只能复述该价格，禁止编价）
+            chat_mode: AI 介入深度（off/quote_only/quote_guide/full），None 时读账号设置
         """
         try:
             # 检查AI是否启用
@@ -793,6 +984,13 @@ class AIReplyEngine:
                 # 获取AI设置
                 settings = await self.get_ai_settings(cookie_id, db_session)
                 if not settings.get("ai_enabled"):
+                    return None
+                # 介入深度：调用方没指定就用账号设置；off 表示不该调 AI
+                _chat_mode = str(chat_mode or settings.get("ai_chat_mode") or "quote_guide").strip().lower()
+                if _chat_mode not in AI_CHAT_MODES:
+                    _chat_mode = "quote_guide"
+                if _chat_mode == "off":
+                    logger.info(f"【{cookie_id}】AI 介入档位=关停，跳过生成")
                     return None
                 if (
                     settings.get("manual_reply_ai_pause_enabled")
@@ -865,8 +1063,14 @@ class AIReplyEngine:
                 elif not isinstance(custom_prompts, dict):
                     custom_prompts = {}
                 
-                system_prompt = custom_prompts.get(
-                    intent, self.default_prompts.get(intent, self.default_prompts["default"])
+                system_prompt = self.compose_system_prompt(
+                    intent=intent,
+                    custom_prompts=custom_prompts,
+                    persona=str(settings.get("ai_persona") or ""),
+                    ticket_quote=ticket_quote,
+                    question=message,
+                    chat_mode=_chat_mode,
+                    playbook=settings.get("ai_playbook") or None,
                 )
                 
                 # 构建商品信息
@@ -891,7 +1095,19 @@ class AIReplyEngine:
                 max_discount_percent = settings.get("max_discount_percent", 10)
                 max_discount_amount = settings.get("max_discount_amount", 100)
                 
-                user_prompt = f"""商品信息：
+                if ticket_quote is not None:
+                    # 票务模式：价格已经由票务系统算死，议价空间不在 AI 手里
+                    user_prompt = f"""商品信息：
+{item_desc}
+
+最近对话：
+{context_str}
+
+用户消息：{message}
+
+按要求回一句能直接发出去的话。价格和位置只能照【本次报价】说，不许自己算、不许让价："""
+                else:
+                    user_prompt = f"""商品信息：
 {item_desc}
 
 对话历史：
@@ -940,7 +1156,21 @@ class AIReplyEngine:
                 else:
                     reply = await self._call_openai_api(settings, messages)
                 
+                if not reply and isinstance(ticket_quote, dict):
+                    # AI 挂了/超时/没配好：票务给的确定性报价可以直接用，别让客户干等
+                    reply = str(ticket_quote.get("reply") or ticket_quote.get("answer") or "").strip() or None
+                    if reply:
+                        logger.info(f"【{cookie_id}】AI 无输出，改用票务确定性报价兜底")
+
                 if reply:
+                    reply, price_ok, guard_reason = self.guard_ticket_reply(
+                        reply, ticket_quote, settings.get("ai_playbook") or None
+                    )
+                    if not price_ok:
+                        logger.warning(
+                            f"【{cookie_id}】AI 回复触发价格守卫（{guard_reason}），已回退票务确定性报价"
+                        )
+
                     # 二次检测：大模型返回后，若人工已介入暂停，则放弃本次回复
                     if (
                         pause_manager.is_chat_paused(chat_id, cookie_id)

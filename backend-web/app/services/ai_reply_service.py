@@ -8,18 +8,64 @@ AI回复设置服务
 """
 from __future__ import annotations
 
+import json
+import re
+
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from common.services.ai_chat_modes import AI_CHAT_MODES
+from common.services.ai_playbook import is_blank_playbook, normalize_playbook
 from common.services.ai_provider_service import (
     DEFAULT_AI_BASE_URL,
     DEFAULT_AI_PROVIDER_TYPE,
+    chat_with_ai,
     clean_ai_text,
     get_ai_settings_missing_fields,
     normalize_ai_provider_type,
     read_ai_enabled,
 )
 from common.models.xy_account import XYAccount
+
+TRAINER_SYSTEM_PROMPT = """你是「AI客服训练助手」，帮一位在闲鱼卖演出票的老板，把他说的话整理成客服 AI 的人设。
+
+老板会用大白话讲：AI 该怎么自称、什么语气、回多长、怎么报价、怎么催单、什么不能说。
+
+你要输出两样东西：
+1) reply：一句口语化的确认（像同事回话），可以追问一个还缺的关键信息，不要复述全部要求；
+2) persona：把【当前已有人设】和老板这轮说的话合并，写成一份能直接给客服 AI 用的角色设定。
+
+persona 写法要求：
+- 用第二人称"你"；
+- 分条，最多 8 条，每条一行，总共 300 字以内；
+- 必须覆盖：身份（卖什么的）、自称、语气、回复长度、报价规则、引导下单、禁止事项；
+- 报价规则固定写：价格只能复述系统给出的本场报价，不许改价、不许编造没报的场次；
+- 不许编造老板没说过的售后政策、退款承诺、保真承诺。
+
+只输出 JSON，不要代码块、不要多余解释：
+{"reply": "...", "persona": "..."}"""
+
+
+def _parse_trainer_output(raw: str, fallback_persona: str) -> dict:
+    """解析训练模型输出；模型不听话时降级，绝不让接口报错。"""
+    text = (raw or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```[a-zA-Z]*\s*", "", text)
+        text = re.sub(r"\s*```$", "", text)
+    try:
+        data = json.loads(text)
+        if isinstance(data, dict):
+            reply = str(data.get("reply") or "").strip()
+            persona = str(data.get("persona") or "").strip()
+            return {
+                "reply": reply or "记下了。",
+                "persona": persona or fallback_persona,
+            }
+    except Exception:
+        pass
+    # 不是 JSON：把整段当回复，人设沿用原来的
+    return {"reply": text or "记下了。", "persona": fallback_persona}
+
 
 DEFAULT_AI_SETTINGS = {
     "ai_enabled": False,
@@ -31,6 +77,9 @@ DEFAULT_AI_SETTINGS = {
     "max_discount_amount": 100,
     "max_bargain_rounds": 3,
     "custom_prompts": "",
+    "ai_persona": "",
+    "ai_playbook": {},
+    "ai_chat_mode": "quote_guide",
     "ai_time_range_start": "",
     "ai_time_range_end": "",
     "manual_reply_ai_pause_enabled": False,
@@ -61,6 +110,13 @@ class AIReplySettingsService:
         payload["api_key"] = clean_ai_text(payload.get("api_key"))
         payload["base_url"] = clean_ai_text(payload.get("base_url"))
         payload["custom_prompts"] = payload.get("custom_prompts") or ""
+        payload["ai_persona"] = str(payload.get("ai_persona") or "")[:2000]
+        raw_playbook = payload.get("ai_playbook")
+        payload["ai_playbook"] = (
+            {} if is_blank_playbook(raw_playbook) else normalize_playbook(raw_playbook)
+        )
+        mode = str(payload.get("ai_chat_mode") or "quote_guide").strip().lower()
+        payload["ai_chat_mode"] = mode if mode in AI_CHAT_MODES else "quote_guide"
         payload["ai_time_range_start"] = payload.get("ai_time_range_start") or ""
         payload["ai_time_range_end"] = payload.get("ai_time_range_end") or ""
         payload["manual_reply_ai_pause_enabled"] = bool(
@@ -104,6 +160,16 @@ class AIReplySettingsService:
             merged["max_bargain_rounds"] = int(payload.get("max_bargain_rounds", 3) or 0)
         if "custom_prompts" in payload:
             merged["custom_prompts"] = payload.get("custom_prompts") or ""
+        if "ai_persona" in payload:
+            merged["ai_persona"] = str(payload.get("ai_persona") or "")[:2000]
+        if "ai_playbook" in payload:
+            raw_playbook = payload.get("ai_playbook")
+            merged["ai_playbook"] = (
+                {} if is_blank_playbook(raw_playbook) else normalize_playbook(raw_playbook)
+            )
+        if "ai_chat_mode" in payload:
+            mode = str(payload.get("ai_chat_mode") or "quote_guide").strip().lower()
+            merged["ai_chat_mode"] = mode if mode in AI_CHAT_MODES else "quote_guide"
         if "ai_time_range_start" in payload:
             merged["ai_time_range_start"] = payload.get("ai_time_range_start") or ""
         if "ai_time_range_end" in payload:
@@ -144,3 +210,44 @@ class AIReplySettingsService:
         result = await self.session.execute(stmt)
         accounts = result.scalars().all()
         return {account.account_id: self._extract_settings(account) for account in accounts}
+
+    async def train_persona(
+        self,
+        account: XYAccount,
+        messages: list[dict],
+        persona: str,
+    ) -> dict:
+        """对话式训练：老板说人话，AI 整理成客服人设。
+
+        只返回建议，不落库；老板点「保存」才写进 ai_reply_settings.ai_persona。
+        """
+        settings = self._extract_settings(account)
+        missing = get_ai_settings_missing_fields(settings)
+        if missing:
+            raise ValueError(f"AI 还没配好，请先补全：{'、'.join(missing)}")
+
+        history = [
+            {"role": m.get("role") or "user", "content": str(m.get("content") or "")[:4000]}
+            for m in (messages or [])
+            if str(m.get("content") or "").strip()
+        ]
+        if not history:
+            raise ValueError("先说一句你希望 AI 怎么回客户")
+
+        current_persona = (persona or settings.get("ai_persona") or "").strip()
+        system_prompt = (
+            TRAINER_SYSTEM_PROMPT
+            + "\n\n【当前已有人设】\n"
+            + (current_persona or "（空，这是第一次设定）")
+        )
+        raw = await chat_with_ai(
+            provider_type=settings.get("provider_type"),
+            base_url=settings.get("base_url"),
+            api_key=settings.get("api_key"),
+            model_name=settings.get("model_name"),
+            messages=[{"role": "system", "content": system_prompt}, *history[-20:]],
+            max_tokens=1200,
+            temperature=0.4,
+        )
+        return _parse_trainer_output(raw, current_persona)
+

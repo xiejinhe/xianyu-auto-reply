@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -15,6 +17,9 @@ class AIReplySettings(BaseModel):
     max_discount_amount: int = 100
     max_bargain_rounds: int = 3
     custom_prompts: str = ""
+    ai_persona: str = ""
+    # AI 介入深度：off=不参与 / quote_only=只报价 / quote_guide=报价+引导 / full=全程接管
+    ai_chat_mode: str = "quote_guide"
     ai_time_range_start: str = ""
     ai_time_range_end: str = ""
     manual_reply_ai_pause_enabled: bool = False
@@ -33,6 +38,8 @@ class AIReplySettingsUpdate(BaseModel):
     max_discount_amount: int | None = None
     max_bargain_rounds: int | None = None
     custom_prompts: str | None = None
+    ai_persona: str | None = None
+    ai_chat_mode: str | None = None
     enabled: bool | None = None
     ai_time_range_start: str | None = None
     ai_time_range_end: str | None = None
@@ -46,3 +53,16 @@ class AIModelListRequest(BaseModel):
     provider_type: str = "openai_compatible"
     base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
     api_key: str = ""
+
+
+class AITrainMessage(BaseModel):
+    role: Literal["user", "assistant"] = "user"
+    content: str = Field(default="", max_length=4000)
+
+
+class AITrainRequest(BaseModel):
+    """对话式训练：老板用大白话讲要怎么当客服，AI 整理成人设。"""
+
+    messages: list[AITrainMessage] = Field(default_factory=list, max_length=40)
+    persona: str = Field(default="", max_length=2000)
+

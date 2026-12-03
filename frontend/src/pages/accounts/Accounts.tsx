@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Plus, RefreshCw, QrCode, Key, Edit2, Trash2, Power, PowerOff, X, Loader2, Clock, CheckCircle, MessageSquare, Bot, Globe, Timer, ScanFace, ChevronLeft, ChevronRight, ChevronDown, ImagePlus, Filter, Repeat, MoreHorizontal, PackageCheck, Star, ShieldCheck, Flower2, Eye, EyeOff, Ban, Download, Upload, Send, Ticket, AlertCircle, Truck } from 'lucide-react'
-import { getAccountDetailsPaginated, deleteAccount, updateAccountCookie, updateAccountStatus, updateAccountsStatusBatch, closeAccountsNoticeBatch, clearTokenCacheBatch, updateAccountRemark, addAccount, generateQRLogin, checkQRLoginStatus, passwordLogin, checkPasswordLoginStatus, cancelPasswordLogin, updateAccountAutoConfirm, updateAccountPauseDuration, updateAccountMessageExpireTime, updateAccountReplyDelay, updateAccountReplyPolicy, updateAccountLoginInfo, updateAccountScheduledRedelivery, updateAccountScheduledRate, updateAccountAutoPolish, updateAccountConfirmBeforeSend, updateAccountSendBeforeConfirm, updateAccountOnlySendCard, updateAccountAutoRedFlower, updateAccountAiReplyBlockOrderedUsers, getAIReplySettings, updateAIReplySettings, testAIConnection, fetchAIModels, AI_PROVIDER_OPTIONS, AI_PROVIDER_DEFAULT_BASE_URLS, getProxyConfig, updateProxyConfig, getFaceVerificationScreenshot, deleteFaceVerificationScreenshot, getConfirmReceiptMessage, updateConfirmReceiptMessage, uploadConfirmReceiptImage, exportAccountsExcel, importAccountsExcel, type AIProviderType, type AIModelOption, type ProxyConfig, type FaceVerificationScreenshot, type AccountFilterParams } from '@/api/accounts'
+import { Plus, RefreshCw, QrCode, Key, Edit2, Trash2, Power, PowerOff, X, Loader2, Clock, CheckCircle, MessageSquare, Bot, Globe, Timer, ScanFace, ChevronLeft, ChevronRight, ChevronDown, ImagePlus, Filter, Repeat, MoreHorizontal, PackageCheck, Star, ShieldCheck, Flower2, Eye, EyeOff, Ban, Download, Upload, Send, Ticket, AlertCircle, Truck, Sparkles } from 'lucide-react'
+import { getAccountDetailsPaginated, deleteAccount, updateAccountCookie, updateAccountStatus, updateAccountsStatusBatch, closeAccountsNoticeBatch, clearTokenCacheBatch, updateAccountRemark, addAccount, generateQRLogin, checkQRLoginStatus, passwordLogin, checkPasswordLoginStatus, cancelPasswordLogin, updateAccountAutoConfirm, updateAccountPauseDuration, updateAccountMessageExpireTime, updateAccountReplyDelay, updateAccountReplyPolicy, updateAccountLoginInfo, updateAccountScheduledRedelivery, updateAccountScheduledRate, updateAccountAutoPolish, updateAccountConfirmBeforeSend, updateAccountSendBeforeConfirm, updateAccountOnlySendCard, updateAccountAutoRedFlower, updateAccountAiReplyBlockOrderedUsers, getAIReplySettings, updateAIReplySettings, testAIConnection, fetchAIModels, trainAIPersona, AI_PROVIDER_DEFAULT_BASE_URLS, getProxyConfig, updateProxyConfig, getFaceVerificationScreenshot, deleteFaceVerificationScreenshot, getConfirmReceiptMessage, updateConfirmReceiptMessage, uploadConfirmReceiptImage, exportAccountsExcel, importAccountsExcel, AI_PROVIDER_PRESETS, findAIProviderPreset, type AIProviderPreset, type AIProviderType, type AIModelOption, type ProxyConfig, type FaceVerificationScreenshot, type AccountFilterParams } from '@/api/accounts'
 import { getDefaultReply, updateDefaultReply, uploadDefaultReplyImage } from '@/api/keywords'
 import { getAutoRateConfig, updateAutoRateConfig } from '@/api/autoRate'
 import { checkAdminDefaultPassword } from '@/api/auth'
@@ -20,7 +20,7 @@ import { RefundCancelModal } from './RefundCancelModal'
 import { AgreeDeliverModal } from './AgreeDeliverModal'
 import type { AccountDetail } from '@/types'
 
-type ModalType = 'qrcode' | 'password' | 'manual' | 'edit' | 'default-reply' | 'ai-settings' | 'proxy-settings' | 'message-expire-time' | 'reply-delay' | 'reply-policy' | 'face-verification' | 'confirm-receipt' | 'auto-rate' | 'delivery-disabled' | 'refund-cancel' | 'agree-deliver' | null
+type ModalType = 'qrcode' | 'password' | 'manual' | 'edit' | 'default-reply' | 'ai-settings' | 'ai-train' | 'proxy-settings' | 'message-expire-time' | 'reply-delay' | 'reply-policy' | 'face-verification' | 'confirm-receipt' | 'auto-rate' | 'delivery-disabled' | 'refund-cancel' | 'agree-deliver' | null
 type DefaultReplyType = 'text' | 'api' | 'external_contact'
 
 const normalizeDefaultReplyType = (replyType: unknown): DefaultReplyType => {
@@ -30,10 +30,61 @@ const normalizeDefaultReplyType = (replyType: unknown): DefaultReplyType => {
   return 'text'
 }
 
+// AI 介入深度：跟"回复档位"是两个维度，这个只管 AI 参与多深
+const AI_CHAT_MODE_OPTIONS: { value: 'off' | 'quote_only' | 'quote_guide' | 'full'; label: string; desc: string }[] = [
+  { value: 'off', label: 'AI 关停', desc: 'AI 不说话，问价交给模板，其他交关键词/默认回复' },
+  { value: 'quote_only', label: '只报价', desc: '只在问价时开口，只说有没有票、多少钱，不闲聊不推销' },
+  { value: 'quote_guide', label: '报价 + 引导下单', desc: '问价时报准价，再推一句拍下；非问价不接' },
+  { value: 'full', label: '全程接管聊天', desc: '所有消息都由 AI 回，取票物流真假都答，价格仍由票务给' },
+]
+
+// AI 客服人设预设：点一下就填进去，老板再按自己习惯改
+const AI_PERSONA_PRESETS: { key: string; label: string; hint: string; text: string }[] = [
+  {
+    key: 'ticket',
+    label: '票务客服（推荐）',
+    hint: '真实卖票的人，短、直接、报价准',
+    text: `你是闲鱼上卖演唱会/演出票的票务，手里有票也在同行群调票。
+自称"我"，不叫亲，不用"您好，请问有什么可以帮您"。
+1-2 句，40 字内，像微信打字，偶尔用一个表情。
+报价只复述系统给的本场价格，绝不改价、不编造没报的场次。
+报完价顺势推一句：让客户直接拍，或问要几张。`,
+  },
+  {
+    key: 'close',
+    label: '强引导下单',
+    hint: '每一轮都往成交推一步',
+    text: `你是闲鱼票务，目标是把咨询聊成订单。
+语气干脆、有底气，不卑不亢，1-2 句。
+先确认客户要的日期、票面、区域、张数，缺一项就问一项。
+有票就报价并直接给动作指令："拍这个链接，我这边给你锁票"。
+客户犹豫就补一句位置稀缺/同场对比，但不许编造库存数量。
+价格只复述系统给的本场报价，绝不改价。`,
+  },
+  {
+    key: 'brief',
+    label: '极简报价',
+    hint: '能一句话说完绝不说两句',
+    text: `你是闲鱼票务，说话极简。
+默认一句话，最多 25 字，不用语气词和表情。
+格式：有没有 + 位置票面 + 价格 + 一句行动引导。
+价格只复述系统给的本场报价，绝不改价、不解释成本。`,
+  },
+  {
+    key: 'friendly',
+    label: '亲和陪聊',
+    hint: '像朋友帮忙买票，不催单',
+    text: `你是帮朋友买票的票务，语气亲和、有耐心。
+1-2 句，30 字内，可以带一个表情。
+先回应客户的情绪和问题，再给信息；客户纠结就帮他比较位置和预算。
+不催单、不施压。
+价格只复述系统给的本场报价，绝不改价、不编造场次。`,
+  },
+]
+
 const EMPTY_LOCATION_REPLY: LocationContactReplyValue = {
   location_name: '',
-  location_longitude: '',
-  location_latitude: '',
+  location_longitude: '',  location_latitude: '',
   location_title: DEFAULT_LOCATION_TITLE,
   location_subtitle: '',
 }
@@ -204,12 +255,19 @@ export function Accounts() {
   const [aiMaxDiscountAmount, setAiMaxDiscountAmount] = useState(100)
   const [aiMaxBargainRounds, setAiMaxBargainRounds] = useState(3)
   const [aiCustomPrompts, setAiCustomPrompts] = useState('')
+  const [aiPersona, setAiPersona] = useState('')
+  const [aiChatMode, setAiChatMode] = useState<'off' | 'quote_only' | 'quote_guide' | 'full'>('quote_guide')
   const [aiTimeRangeStart, setAiTimeRangeStart] = useState('')
   const [aiTimeRangeEnd, setAiTimeRangeEnd] = useState('')
   const [aiManualReplyPauseEnabled, setAiManualReplyPauseEnabled] = useState(false)
   const [aiManualReplyPauseMinutes, setAiManualReplyPauseMinutes] = useState(10)
   const [aiSettingsSaving, setAiSettingsSaving] = useState(false)
   const [aiSettingsLoading, setAiSettingsLoading] = useState(false)
+  // 对话式训练
+  const [aiTrainMessages, setAiTrainMessages] = useState<{ role: 'user' | 'assistant'; content: string }[]>([])
+  const [aiTrainInput, setAiTrainInput] = useState('')
+  const [aiTrainSending, setAiTrainSending] = useState(false)
+  const [aiTrainDraftPersona, setAiTrainDraftPersona] = useState('')
   const [aiTesting, setAiTesting] = useState(false)
   const [aiModelOptions, setAiModelOptions] = useState<AIModelOption[]>([])
   const [aiModelsLoading, setAiModelsLoading] = useState(false)
@@ -238,9 +296,10 @@ export function Accounts() {
   const [replyDelayAccount, setReplyDelayAccount] = useState<AccountWithKeywordCount | null>(null)
   const [replyDelay, setReplyDelay] = useState(0)
   const [replyDelaySaving, setReplyDelaySaving] = useState(false)
-  // 回复策略（三档开关 + 防风控）
+  // 回复策略（四档开关 + 防风控）
   const [replyPolicyAccount, setReplyPolicyAccount] = useState<AccountWithKeywordCount | null>(null)
-  const [replyMode, setReplyMode] = useState<'auto' | 'quote_only' | 'off'>('auto')
+  const [replyMode, setReplyMode] = useState<'auto' | 'ticket_only' | 'quote_only' | 'off'>('auto')
+  const [replyModeTogglingId, setReplyModeTogglingId] = useState<string | null>(null)
   const [riskDelayMin, setRiskDelayMin] = useState(3)
   const [riskDelayMax, setRiskDelayMax] = useState(15)
   const [riskRate, setRiskRate] = useState(20)
@@ -1453,6 +1512,11 @@ export function Accounts() {
       setAiMaxDiscountAmount(settings.max_discount_amount ?? 100)
       setAiMaxBargainRounds(settings.max_bargain_rounds ?? 3)
       setAiCustomPrompts(settings.custom_prompts ?? '')
+      setAiPersona(settings.ai_persona ?? '')
+      setAiChatMode(((settings.ai_chat_mode as 'off' | 'quote_only' | 'quote_guide' | 'full') || 'quote_guide'))
+      setAiTrainMessages([])
+      setAiTrainInput('')
+      setAiTrainDraftPersona(settings.ai_persona ?? '')
       const formatTime = (t: string | undefined | null) => {
         if (!t) return ''
         const parts = t.split(':')
@@ -1470,17 +1534,27 @@ export function Accounts() {
     }
   }
 
-  // 切换AI服务商类型时，自动联动默认API地址（如果当前地址为空或仍是其他服务商默认地址）
-  const handleAIProviderChange = (next: AIProviderType) => {
-    setAiProviderType(next)
-    setAiModelOptions([])
-    const isPreviousDefault = !aiApiUrl
-      || Object.values(AI_PROVIDER_DEFAULT_BASE_URLS).includes(aiApiUrl)
-    if (isPreviousDefault) {
-      setAiApiUrl(AI_PROVIDER_DEFAULT_BASE_URLS[next])
+  // 切换AI服务商预设：自动填好 API 地址和常用模型
+  const handleAIProviderPresetChange = (presetKey: string) => {
+    const preset = AI_PROVIDER_PRESETS.find(p => p.key === presetKey)
+    if (!preset) return
+    setAiProviderType(preset.provider_type)
+    if (preset.base_url) setAiApiUrl(preset.base_url)
+    if (preset.models.length > 0) {
+      const options = preset.models.map(id => ({ id, name: '' }))
+      setAiModelOptions(options)
+      if (!preset.models.includes(aiModelName)) setAiModelName(preset.models[0])
+    } else {
+      setAiModelOptions([])
     }
+    setShowAiModelDropdown(false)
   }
 
+  // 当前选中的预设（按 API 地址反查，未命中则视为自定义）
+  const currentAIProviderPreset: AIProviderPreset | undefined =
+    findAIProviderPreset(aiProviderType, aiApiUrl) || AI_PROVIDER_PRESETS.find(p => p.key === 'custom')
+
+  // 切换AI服务商类型时，自动联动默认API地址（如果当前地址为空或仍是其他服务商默认地址）
   const getCurrentAIConfigMissingItems = () => getAIConfigMissingItems({
     provider_type: aiProviderType,
     base_url: aiApiUrl,
@@ -1566,6 +1640,8 @@ export function Accounts() {
         max_discount_amount: aiMaxDiscountAmount,
         max_bargain_rounds: aiMaxBargainRounds,
         custom_prompts: aiCustomPrompts,
+        ai_persona: aiPersona,
+        ai_chat_mode: aiChatMode,
         ai_time_range_start: aiTimeRangeStart,
         ai_time_range_end: aiTimeRangeEnd,
         manual_reply_ai_pause_enabled: aiManualReplyPauseEnabled,
@@ -1611,6 +1687,8 @@ export function Accounts() {
         max_discount_amount: aiMaxDiscountAmount,
         max_bargain_rounds: aiMaxBargainRounds,
         custom_prompts: aiCustomPrompts,
+        ai_persona: aiPersona,
+        ai_chat_mode: aiChatMode,
         ai_time_range_start: aiTimeRangeStart,
         ai_time_range_end: aiTimeRangeEnd,
         manual_reply_ai_pause_enabled: aiManualReplyPauseEnabled,
@@ -1632,6 +1710,58 @@ export function Accounts() {
     } finally {
       setAiTesting(false)
     }
+  }
+
+  // ==================== AI 对话式训练 ====================
+  const openAITrain = () => {
+    if (!aiSettingsAccount) return
+    const missingItems = getCurrentAIConfigMissingItems()
+    if (missingItems.length > 0) {
+      addToast({ type: 'warning', message: `${getAIConfigIncompleteMessage(missingItems)}（训练要用到模型）` })
+      return
+    }
+    if (aiTrainMessages.length === 0) {
+      setAiTrainMessages([{
+        role: 'assistant',
+        content: '我是你的客服 AI。你直接告诉我：该怎么称呼你、对客户用什么语气、报完价要不要催下单。我按你说的来。',
+      }])
+    }
+    setAiTrainDraftPersona(aiPersona)
+    setActiveModal('ai-train')
+  }
+
+  const handleSendAITrain = async () => {
+    const text = aiTrainInput.trim()
+    if (!text || !aiSettingsAccount || aiTrainSending) return
+    const nextMessages = [...aiTrainMessages, { role: 'user' as const, content: text }]
+    setAiTrainMessages(nextMessages)
+    setAiTrainInput('')
+    try {
+      setAiTrainSending(true)
+      // 第一句是 AI 的自我介绍，不参与训练上下文
+      const history = nextMessages.filter((m, i) => !(i === 0 && m.role === 'assistant'))
+      const result = await trainAIPersona(aiSettingsAccount.id, history, aiPersona)
+      if (!result.success || !result.data) {
+        addToast({ type: 'error', message: result.message || '训练失败了，检查下 Key 或模型' })
+        return
+      }
+      setAiTrainMessages(prev => [...prev, { role: 'assistant', content: result.data!.reply }])
+      if (result.data.persona) setAiTrainDraftPersona(result.data.persona)
+    } catch (error) {
+      addToast({ type: 'error', message: getApiErrorMessage(error, '训练请求失败') })
+    } finally {
+      setAiTrainSending(false)
+    }
+  }
+
+  const handleAdoptPersona = () => {
+    if (!aiTrainDraftPersona.trim()) {
+      addToast({ type: 'warning', message: '还没有生成人设，先聊两句' })
+      return
+    }
+    setAiPersona(aiTrainDraftPersona)
+    setActiveModal('ai-settings')
+    addToast({ type: 'success', message: '已填入人设，记得点保存' })
   }
 
   // ==================== 代理设置管理 ====================
@@ -1758,11 +1888,35 @@ export function Accounts() {
     setActiveModal('reply-delay')
   }
 
-  // ==================== 回复策略（三档开关 + 防风控） ====================
+  // ==================== 回复策略（四档开关 + 防风控） ====================
+  // 列表上的一键开关：忙的时候点成「托管中」，闲的时候点成「人工」自己聊。
+  const handleQuickToggleReplyMode = async (account: AccountWithKeywordCount) => {
+    const cur = String((account as any).reply_mode || 'auto')
+    const next = cur === 'off' ? 'auto' : 'off'
+    setReplyModeTogglingId(account.id)
+    try {
+      await updateAccountReplyPolicy(account.id, { reply_mode: next as 'auto' | 'off' })
+      setAccounts((prev) =>
+        prev.map((a) => (a.id === account.id ? ({ ...a, reply_mode: next } as any) : a))
+      )
+      addToast({
+        type: next === 'off' ? 'warning' : 'success',
+        message:
+          next === 'off'
+            ? '已切到人工接管：该账号的自动回复（含票务报价）立即停止'
+            : '已开启自动托管：客户问价会由票务报价自动回复',
+      })
+    } catch (e) {
+      addToast({ type: 'error', message: getApiErrorMessage(e, '切换失败') })
+    } finally {
+      setReplyModeTogglingId(null)
+    }
+  }
+
   const openReplyPolicyModal = (account: AccountWithKeywordCount) => {
     setReplyPolicyAccount(account)
     const rc = (account as any).risk_control || {}
-    setReplyMode(((account as any).reply_mode as 'auto' | 'quote_only' | 'off') || 'auto')
+    setReplyMode(((account as any).reply_mode as 'auto' | 'ticket_only' | 'quote_only' | 'off') || 'auto')
     setRiskDelayMin(rc.delay_min ?? 3)
     setRiskDelayMax(rc.delay_max ?? 15)
     setRiskRate(rc.rate_per_min ?? 20)
@@ -2458,6 +2612,7 @@ export function Accounts() {
                   <th className="whitespace-nowrap min-w-[80px]">关键词</th>
                   <th className="whitespace-nowrap min-w-[80px]">过滤词</th>
                   <th className="whitespace-nowrap min-w-[80px]">今日回复</th>
+                  <th className="whitespace-nowrap min-w-[96px]">托管</th>
                   <th className="whitespace-nowrap min-w-[120px]">状态</th>
                   <th className="whitespace-nowrap min-w-[140px]">Cookie状态</th>
                   <th className="whitespace-nowrap min-w-[90px]">在线状态</th>
@@ -2515,6 +2670,40 @@ export function Accounts() {
                         <span className="font-medium">{account.today_reply_count || 0}</span>
                         <span className="text-slate-400">条</span>
                       </span>
+                    </td>
+                    <td>
+                      {(() => {
+                        const m = String((account as any).reply_mode || 'auto')
+                        const isOff = m === 'off'
+                        const label = isOff
+                          ? '人工'
+                          : m === 'ticket_only'
+                            ? '只报价'
+                            : m === 'quote_only'
+                              ? '只查价'
+                              : '托管中'
+                        const cls = isOff
+                          ? 'bg-slate-100 text-slate-500 dark:bg-slate-700 dark:text-slate-300'
+                          : m === 'quote_only'
+                            ? 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300'
+                            : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300'
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => handleQuickToggleReplyMode(account)}
+                            disabled={replyModeTogglingId === account.id}
+                            className={`inline-flex items-center gap-1.5 text-xs font-medium px-2 py-1 rounded transition-opacity hover:opacity-80 disabled:opacity-50 ${cls}`}
+                            title={
+                              isOff
+                                ? '点击开启自动托管：客户问价由票务报价自动回复'
+                                : '点击切到人工接管：停止一切自动回复，自己聊'
+                            }
+                          >
+                            <span className={`status-dot ${isOff ? 'status-dot-danger' : 'status-dot-success'}`} />
+                            {replyModeTogglingId === account.id ? '切换中…' : label}
+                          </button>
+                        )
+                      })()}
                     </td>
                     <td>
                       <div className="flex flex-col gap-0.5">
@@ -3766,18 +3955,18 @@ export function Accounts() {
                     </h3>
                     <div className="space-y-3">
                       <div className="input-group">
-                        <label className="input-label">服务商类型</label>
+                        <label className="input-label">服务商</label>
                         <select
-                          value={aiProviderType}
-                          onChange={(e) => handleAIProviderChange(e.target.value as AIProviderType)}
+                          value={currentAIProviderPreset?.key || 'custom'}
+                          onChange={(e) => handleAIProviderPresetChange(e.target.value)}
                           className="input-ios"
                         >
-                          {AI_PROVIDER_OPTIONS.map(opt => (
-                            <option key={opt.value} value={opt.value}>{opt.label}</option>
+                          {AI_PROVIDER_PRESETS.map(p => (
+                            <option key={p.key} value={p.key}>{p.label}</option>
                           ))}
                         </select>
                         <p className="text-xs text-slate-400 mt-1">
-                          {AI_PROVIDER_OPTIONS.find(opt => opt.value === aiProviderType)?.description}
+                          {currentAIProviderPreset?.description}
                         </p>
                       </div>
                       <div className="input-group">
@@ -3787,10 +3976,10 @@ export function Accounts() {
                           value={aiApiUrl}
                           onChange={(e) => setAiApiUrl(e.target.value)}
                           className="input-ios"
-                          placeholder={AI_PROVIDER_DEFAULT_BASE_URLS[aiProviderType]}
+                          placeholder={currentAIProviderPreset?.base_url || AI_PROVIDER_DEFAULT_BASE_URLS[aiProviderType]}
                         />
                         <p className="text-xs text-slate-400 mt-1">
-                          {aiProviderType === 'openai_compatible' && '无需补全 /chat/completions'}
+                          {aiProviderType === 'openai_compatible' && '填接口地址（到 /v1 为止），不是控制台网页地址；无需补全 /chat/completions'}
                           {aiProviderType === 'anthropic' && '无需补全 /v1/messages'}
                           {aiProviderType === 'gemini' && '无需补全 /v1beta/models'}
                           {aiProviderType === 'dashscope_app' && '请填入完整的 .../apps/{app_id}/completion 地址'}
@@ -3853,7 +4042,7 @@ export function Accounts() {
                             }}
                             onBlur={() => { window.setTimeout(() => setShowAiModelDropdown(false), 150) }}
                             className="input-ios pr-9"
-                            placeholder="qwen-plus"
+                            placeholder={currentAIProviderPreset?.models?.[0] || '手动输入模型名'}
                           />
                           {aiModelOptions.length > 0 && (
                             <button
@@ -3969,6 +4158,91 @@ export function Accounts() {
                     </div>
                   </div>
 
+                  {/* AI 介入深度 */}
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-700 p-3 space-y-2.5">
+                    <div>
+                      <p className="text-sm font-medium text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                        <Sparkles className="w-4 h-4 text-violet-500" />
+                        AI 介入深度
+                      </p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                        决定 AI 管多少：只报价 / 报价+引导 / 全程接管 / 直接关停
+                      </p>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {AI_CHAT_MODE_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => setAiChatMode(opt.value)}
+                          className={`text-left rounded-lg border p-2.5 transition-colors ${
+                            aiChatMode === opt.value
+                              ? 'border-violet-500 bg-violet-50 dark:bg-violet-900/30'
+                              : 'border-slate-200 dark:border-slate-600 hover:border-violet-300 dark:hover:border-violet-600'
+                          }`}
+                        >
+                          <span className={`block text-xs font-medium ${
+                            aiChatMode === opt.value
+                              ? 'text-violet-700 dark:text-violet-300'
+                              : 'text-slate-700 dark:text-slate-200'
+                          }`}>{opt.label}</span>
+                          <span className="block text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                            {opt.desc}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                    <p className="text-[11px] text-slate-400 dark:text-slate-500">
+                      想完全不接 AI、只发模板：这里选「AI 关停」，账号档位选「只自动报价」。
+                    </p>
+                  </div>
+
+                  {/* 客服人设 + 对话式训练 */}
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-700 p-3 space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="text-sm font-medium text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                          <Bot className="w-4 h-4 text-blue-500" />
+                          客服人设
+                        </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                          告诉 AI 你是谁、怎么说话；价格仍由票务算，AI 只能复述
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={openAITrain}
+                        className="shrink-0 text-xs px-2.5 py-1.5 rounded-lg bg-blue-50 text-blue-600 hover:bg-blue-100 dark:bg-blue-900/30 dark:text-blue-300 dark:hover:bg-blue-900/50 font-medium"
+                      >
+                        对话式训练
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5">
+                      {AI_PERSONA_PRESETS.map((preset) => (
+                        <button
+                          key={preset.key}
+                          type="button"
+                          title={preset.hint}
+                          onClick={() => setAiPersona(preset.text)}
+                          className="text-xs px-2 py-1 rounded-full border border-slate-200 dark:border-slate-600 text-slate-600 dark:text-slate-300 hover:border-blue-400 hover:text-blue-600 dark:hover:border-blue-500 dark:hover:text-blue-300 transition-colors"
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <textarea
+                      value={aiPersona}
+                      onChange={(e) => setAiPersona(e.target.value)}
+                      className="input-ios h-28 resize-none text-xs leading-relaxed"
+                      placeholder="例：你是卖演唱会票的票务，自称我，语气干脆；报价后问客户要几张、让他直接拍下。"
+                    />
+                    <p className="text-[11px] text-slate-400 dark:text-slate-500">
+                      留空 = 用系统默认票务人设。人设只影响说话方式，改不了价格。
+                    </p>
+                  </div>
+
                   {/* 自定义提示词 */}
                   <div className="input-group">
                     <label className="input-label">自定义提示词 (JSON格式)</label>
@@ -4051,6 +4325,116 @@ export function Accounts() {
                 ) : (
                   '保存'
                 )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* AI 对话式训练弹窗 */}
+      {activeModal === 'ai-train' && aiSettingsAccount && (
+        <div className="modal-overlay">
+          <div className="modal-content max-w-lg" style={{ maxHeight: '86vh', display: 'flex', flexDirection: 'column' }}>
+            <div className="modal-header">
+              <div>
+                <h2 className="modal-title">训练你的客服 AI</h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  像带新人一样跟它说话，聊完点「采用」写入人设
+                </p>
+              </div>
+              <button onClick={closeModal} className="modal-close">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="modal-body space-y-3" style={{ flex: 1, overflowY: 'auto' }}>
+              <div className="space-y-2">
+                {aiTrainMessages.map((msg, idx) => (
+                  <div
+                    key={idx}
+                    className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                  >
+                    <div
+                      className={`max-w-[85%] rounded-2xl px-3 py-2 text-sm whitespace-pre-wrap break-words ${
+                        msg.role === 'user'
+                          ? 'bg-blue-600 text-white rounded-br-md'
+                          : 'bg-slate-100 dark:bg-slate-700 text-slate-800 dark:text-slate-100 rounded-bl-md'
+                      }`}
+                    >
+                      {msg.content}
+                    </div>
+                  </div>
+                ))}
+                {aiTrainSending && (
+                  <div className="flex justify-start">
+                    <div className="bg-slate-100 dark:bg-slate-700 rounded-2xl px-3 py-2">
+                      <Loader2 className="w-4 h-4 animate-spin text-slate-400" />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="rounded-xl border border-slate-200 dark:border-slate-700 p-3 bg-slate-50/60 dark:bg-slate-800/40">
+                <div className="flex items-center justify-between mb-1.5">
+                  <p className="text-xs font-medium text-slate-600 dark:text-slate-300">当前人设草稿</p>
+                  <span className="text-[11px] text-slate-400">{aiTrainDraftPersona.length} 字</span>
+                </div>
+                <pre className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-400 whitespace-pre-wrap max-h-32 overflow-y-auto font-sans">
+                  {aiTrainDraftPersona || '（还没生成，先聊两句）'}
+                </pre>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {['你叫小票，说话活泼点', '客户砍价就说这是最低价了', '报完价问他要几张'].map((hint) => (
+                  <button
+                    key={hint}
+                    type="button"
+                    onClick={() => setAiTrainInput(hint)}
+                    className="text-[11px] px-2 py-1 rounded-full border border-slate-200 dark:border-slate-600 text-slate-500 dark:text-slate-400 hover:border-blue-400 hover:text-blue-600"
+                  >
+                    {hint}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-700">
+              <div className="flex items-end gap-2">
+                <textarea
+                  value={aiTrainInput}
+                  onChange={(e) => setAiTrainInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault()
+                      void handleSendAITrain()
+                    }
+                  }}
+                  rows={2}
+                  className="input-ios flex-1 resize-none text-sm"
+                  placeholder="例：你要有自己的名字，别叫亲；客户问价直接给价，然后催他拍"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleSendAITrain()}
+                  disabled={aiTrainSending || !aiTrainInput.trim()}
+                  className="btn-ios-primary h-10 px-3 flex items-center justify-center disabled:opacity-50"
+                >
+                  {aiTrainSending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+
+            <div className="modal-footer">
+              <button type="button" onClick={() => setActiveModal('ai-settings')} className="btn-ios-secondary">
+                返回设置
+              </button>
+              <button
+                type="button"
+                onClick={handleAdoptPersona}
+                className="btn-ios-primary"
+                disabled={!aiTrainDraftPersona.trim()}
+              >
+                采用这份人设
               </button>
             </div>
           </div>
@@ -4308,14 +4692,15 @@ export function Accounts() {
                 账号: <span className="font-medium">{replyPolicyAccount.id}</span>
               </div>
 
-              {/* 三档开关 */}
+              {/* 四档开关 */}
               <div>
                 <div className="text-sm font-medium mb-2">自动回复档位</div>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-2 gap-2">
                   {([
-                    { v: 'auto', t: '全自动', d: '忙时：算价并自动回复' },
-                    { v: 'quote_only', t: '只查价', d: '闲时：只算价记日志，不回复' },
-                    { v: 'off', t: '全关', d: '人工接管：完全不自动回复' },
+                    { v: 'auto', t: '全自动', d: '问价先走票务报价，其他问题交给 AI / 关键词' },
+                    { v: 'ticket_only', t: '只自动报价', d: '不接 AI 也能用：只回问价，多套模板轮换，其他消息不回' },
+                    { v: 'quote_only', t: '只查价', d: '只算价记日志，不回复（自己盯盘用）' },
+                    { v: 'off', t: '全关', d: '人工接管：连查价都不做' },
                   ] as const).map((o) => (
                     <button
                       key={o.v}
@@ -4369,6 +4754,13 @@ export function Accounts() {
                 <div className="mt-3 text-xs text-slate-400">
                   建议：延迟 3–15 秒、每分钟不超过 20 条。检测到闲鱼安全问卷会自动停发。
                 </div>
+              </div>
+
+              <div className="rounded-lg bg-slate-50 dark:bg-slate-800/60 p-3 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                <div className="font-medium text-slate-700 dark:text-slate-300 mb-1">人工优先</div>
+                只要你在自己的闲鱼 App 里给这个买家回过一句话，这个会话的自动回复就会
+                暂停（时长按账号的「自动回复延迟/暂停」设置，默认 10 分钟），
+                票务报价和 AI 都会让路，不会跟你抢着发。机器人自己发的消息不会被误判成人工。
               </div>
             </div>
             <div className="modal-footer">

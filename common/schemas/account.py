@@ -116,7 +116,7 @@ class AccountReplyDelayUpdate(BaseModel):
 
 class AccountReplyPolicyUpdate(BaseModel):
     """自动回复档位 + 防风控参数（账号级）"""
-    reply_mode: str = Field("auto", pattern="^(auto|quote_only|off)$", description="auto=全自动回复 / quote_only=只查价不回复 / off=全关人工接管")
+    reply_mode: str = Field("auto", pattern="^(auto|ticket_only|quote_only|off)$", description="auto=全自动回复 / ticket_only=只回问价的模板报价（不接 AI） / quote_only=只查价不回复 / off=全关人工接管")
     risk_control: dict | None = Field(None, description="防风控参数：delay_min/delay_max/rate_per_min/rotate_enabled")
 
 

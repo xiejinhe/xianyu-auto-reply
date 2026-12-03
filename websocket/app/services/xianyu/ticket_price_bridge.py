@@ -32,6 +32,10 @@ from app.core.config import get_settings
 _tpl_cache: dict[str, Any] = {"list": [], "ts": 0.0}
 _tpl_lock = asyncio.Lock()
 
+# 问价结果缓存：同一条消息会先被票务桥查一次、再被 AI 查一次，缓存 45 秒省一次请求
+_ask_cache: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+_ASK_CACHE_TTL = 45.0
+
 # 城市/演出常用前缀，匹配明星名时剥掉，避免「香港容祖儿」只认「容祖儿」
 _CITY_PREFIX = "香港|澳门|深圳|广州|上海|北京|台北|高雄|新加坡|曼谷|吉隆坡|清远|珠海|佛山|东莞"
 # 人名/团名以外的干扰词，不能当明星关键词
@@ -121,10 +125,39 @@ def _pick_template(question: str, hint: str, templates: list[dict[str, Any]], fa
     return None
 
 
-async def ask_ticket(question: str, *, quote_hint: str = "") -> Optional[dict[str, Any]]:
+async def _load_owned_tickets(account_id: str, template_name: str) -> list[dict[str, Any]]:
+    """读闲鱼自有票库存（按账号 + 模板名），用于问价时带给票务优先报。"""
+    if not account_id or not template_name:
+        return []
+    try:
+        from common.db.session import async_session_maker
+        from common.models import OwnedTicket
+        from sqlalchemy import select
+        async with async_session_maker() as s:
+            rows = (await s.execute(
+                select(OwnedTicket).where(
+                    OwnedTicket.account_id == account_id,
+                    OwnedTicket.template_name == template_name,
+                    OwnedTicket.status != "sold",
+                    OwnedTicket.qty > 0,
+                )
+            )).scalars().all()
+        return [{
+            "id": r.id, "day": r.day, "day_num": r.day_num, "tier": r.tier,
+            "face_value": r.face_value, "section": r.section, "row": r.row,
+            "cost_price": r.cost_price, "sale_price": r.sale_price,
+            "qty": r.qty, "status": r.status, "item_id": r.item_id,
+        } for r in rows]
+    except Exception as e:
+        logger.warning(f"[票务桥] 读自有票库存失败（不影响问价）: {e}")
+        return []
+
+
+async def ask_ticket(question: str, *, quote_hint: str = "", account_id: str = "") -> Optional[dict[str, Any]]:
     """问票务系统拿报价。返回 /api/ask 的完整结果，失败返回 None。
 
     quote_hint: 闲鱼商品标题（含明星名），用来判断查哪个模板的价。
+    account_id: 闲鱼账号ID，用于读该号的自有票库存带给票务优先报。
     """
     cfg = get_settings()
     if not cfg.ticket_bridge_enabled:
@@ -133,6 +166,11 @@ async def ask_ticket(question: str, *, quote_hint: str = "") -> Optional[dict[st
     q = (question or "").strip()
     if not q:
         return None
+
+    cache_key = (str(account_id or ""), q)
+    cached = _ask_cache.get(cache_key)
+    if cached and time.time() - cached[0] < _ASK_CACHE_TTL:
+        return dict(cached[1])
 
     # 练习阶段：两个测试号互发时可能只发“1111”这种短句，也照样问一遍，
     # 好让老板在日志里看到桥的完整链路。
@@ -159,10 +197,17 @@ async def ask_ticket(question: str, *, quote_hint: str = "") -> Optional[dict[st
             # 还会让「29号还有票吗」因为多了数字而不再走罗列分支。
             asked = q
 
+            # 自有票库存：闲鱼是主库，问价时带过去，让票务优先报自有票的 salePrice
+            owned = await _load_owned_tickets(account_id, tpl_name)
+            payload = {"templateId": tpl_id, "question": asked, "limit": 15}
+            if owned:
+                payload["ownedTickets"] = owned
+                logger.info(f"[票务桥] 带上 {len(owned)} 张自有票问价（模板={tpl_name}）")
+
             url = cfg.ticket_bridge_url.rstrip("/") + "/api/ask"
             resp = await client.post(
                 url,
-                json={"templateId": tpl_id, "question": asked, "limit": 15},
+                json=payload,
                 timeout=cfg.ticket_bridge_timeout,
             )
             resp.raise_for_status()
@@ -171,6 +216,10 @@ async def ask_ticket(question: str, *, quote_hint: str = "") -> Optional[dict[st
                 logger.warning(f"[票务桥] 票务问价失败: {data.get('error')}")
                 return None
             data["matched_template"] = tpl_name
+            # 写缓存（只用对客字段，内部成本不落缓存外传）
+            if len(_ask_cache) > 500:
+                _ask_cache.clear()
+            _ask_cache[cache_key] = (time.time(), dict(data))
             return data
     except Exception as e:
         logger.warning(f"[票务桥] 调用票务系统失败（不影响原有自动回复）: {e}")

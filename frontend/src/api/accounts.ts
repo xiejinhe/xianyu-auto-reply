@@ -269,8 +269,9 @@ export const updateAccountReplyDelay = (id: string, replyDelaySeconds: number): 
 
 // 更新自动回复档位 + 防风控参数（账号级）
 export interface ReplyPolicy {
-  reply_mode: 'auto' | 'quote_only' | 'off'
-  risk_control: {
+  reply_mode: 'auto' | 'ticket_only' | 'quote_only' | 'off'
+  // 只切档位时可以不传，后端会保留原防风控参数
+  risk_control?: {
     delay_min: number
     delay_max: number
     rate_per_min: number
@@ -499,6 +500,111 @@ export const AI_PROVIDER_OPTIONS: { value: AIProviderType; label: string; descri
   { value: 'dashscope_app', label: 'DashScope应用', description: '阿里云百炼应用编排（包含 /apps/{app_id}）' },
 ]
 
+// 常见服务商预设：选中即自动填好 API 地址和常用模型，省得自己查
+export interface AIProviderPreset {
+  key: string
+  label: string
+  provider_type: AIProviderType
+  base_url: string
+  models: string[]
+  description: string
+}
+
+export const AI_PROVIDER_PRESETS: AIProviderPreset[] = [
+  {
+    key: 'deepseek',
+    label: 'DeepSeek（深度求索）',
+    provider_type: 'openai_compatible',
+    base_url: 'https://api.deepseek.com/v1',
+    models: ['deepseek-chat', 'deepseek-reasoner'],
+    description: '官方直连，deepseek-chat 便宜够用；deepseek-reasoner 会返回思考过程',
+  },
+  {
+    key: 'dashscope',
+    label: '阿里云百炼（通义千问）',
+    provider_type: 'openai_compatible',
+    base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    models: ['qwen-plus', 'qwen-max', 'qwen-turbo'],
+    description: '通义千问系列，国内直连稳定',
+  },
+  {
+    key: 'moonshot',
+    label: 'Moonshot（Kimi）',
+    provider_type: 'openai_compatible',
+    base_url: 'https://api.moonshot.cn/v1',
+    models: ['moonshot-v1-8k', 'moonshot-v1-32k'],
+    description: '月之暗面 Kimi 系列',
+  },
+  {
+    key: 'zhipu',
+    label: '智谱 AI（GLM）',
+    provider_type: 'openai_compatible',
+    base_url: 'https://open.bigmodel.cn/api/paas/v4',
+    models: ['glm-4-plus', 'glm-4-flash'],
+    description: 'GLM 系列，glm-4-flash 有免费额度',
+  },
+  {
+    key: 'siliconflow',
+    label: '硅基流动 SiliconFlow',
+    provider_type: 'openai_compatible',
+    base_url: 'https://api.siliconflow.cn/v1',
+    models: ['deepseek-ai/DeepSeek-V3', 'Qwen/Qwen2.5-72B-Instruct'],
+    description: '一个 Key 调多家开源模型',
+  },
+  {
+    key: 'openai',
+    label: 'OpenAI 官方',
+    provider_type: 'openai_compatible',
+    base_url: 'https://api.openai.com/v1',
+    models: ['gpt-4o-mini', 'gpt-4o'],
+    description: '需要可访问外网',
+  },
+  {
+    key: 'anthropic',
+    label: 'Anthropic Claude',
+    provider_type: 'anthropic',
+    base_url: 'https://api.anthropic.com',
+    models: ['claude-sonnet-4-5', 'claude-haiku-4-5'],
+    description: 'Anthropic 官方 Messages API',
+  },
+  {
+    key: 'gemini',
+    label: 'Google Gemini',
+    provider_type: 'gemini',
+    base_url: 'https://generativelanguage.googleapis.com',
+    models: ['gemini-2.5-flash', 'gemini-2.5-pro'],
+    description: 'Google AI Studio 官方接口',
+  },
+  {
+    key: 'dashscope_app',
+    label: 'DashScope 应用编排',
+    provider_type: 'dashscope_app',
+    base_url: 'https://dashscope.aliyuncs.com/api/v1/apps/{app_id}/completion',
+    models: [],
+    description: '百炼控制台建好的应用，地址要含 /apps/{app_id}',
+  },
+  {
+    key: 'custom',
+    label: '其他 / 自定义（OpenAI 兼容）',
+    provider_type: 'openai_compatible',
+    base_url: '',
+    models: [],
+    description: '任何 OpenAI 协议中转站，自己填地址和模型名',
+  },
+]
+
+// 按当前 base_url 反查预设，用于打开弹窗时正确回显
+export const findAIProviderPreset = (
+  providerType: string | undefined,
+  baseUrl: string | undefined,
+): AIProviderPreset | undefined => {
+  const base = (baseUrl || '').trim().replace(/\/+$/, '')
+  if (!base) return undefined
+  return AI_PROVIDER_PRESETS.find(
+    p => p.base_url && p.key !== 'custom' && p.provider_type === providerType && base === p.base_url.replace(/\/+$/, ''),
+  )
+}
+
 // AI 回复设置接口 - 与后端 AIReplySettings 模型对应
 export interface AIReplySettings {
   ai_enabled: boolean
@@ -510,6 +616,8 @@ export interface AIReplySettings {
   max_discount_amount?: number
   max_bargain_rounds?: number
   custom_prompts?: string
+  ai_persona?: string
+  ai_chat_mode?: 'off' | 'quote_only' | 'quote_guide' | 'full'
   ai_time_range_start?: string
   ai_time_range_end?: string
   manual_reply_ai_pause_enabled?: boolean
@@ -548,6 +656,8 @@ export const updateAIReplySettings = (cookieId: string, settings: Partial<AIRepl
   if (settings.max_discount_amount !== undefined) payload.max_discount_amount = settings.max_discount_amount
   if (settings.max_bargain_rounds !== undefined) payload.max_bargain_rounds = settings.max_bargain_rounds
   if (settings.custom_prompts !== undefined) payload.custom_prompts = settings.custom_prompts
+  if (settings.ai_persona !== undefined) payload.ai_persona = settings.ai_persona
+  if (settings.ai_chat_mode !== undefined) payload.ai_chat_mode = settings.ai_chat_mode
   if (settings.ai_time_range_start !== undefined) payload.ai_time_range_start = settings.ai_time_range_start
   if (settings.ai_time_range_end !== undefined) payload.ai_time_range_end = settings.ai_time_range_end
   if (settings.manual_reply_ai_pause_enabled !== undefined) {
@@ -567,6 +677,25 @@ export const getAllAIReplySettings = (): Promise<Record<string, AIReplySettings>
 // 测试AI连接
 export const testAIConnection = (cookieId: string): Promise<ApiResponse> => {
   return post(`/api/v1/ai-reply-test/${cookieId}`)
+}
+
+// 对话式训练：老板说人话，AI 整理成客服人设（只返回建议，不落库）
+export interface AITrainMessage {
+  role: 'user' | 'assistant'
+  content: string
+}
+
+export interface AITrainResult {
+  reply: string
+  persona: string
+}
+
+export const trainAIPersona = (
+  cookieId: string,
+  messages: AITrainMessage[],
+  persona: string,
+): Promise<ApiResponse<AITrainResult>> => {
+  return post(`${AI_SETTINGS_PREFIX}/${cookieId}/train`, { messages, persona })
 }
 
 // 按服务商手动获取模型列表
