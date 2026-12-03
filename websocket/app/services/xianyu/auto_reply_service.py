@@ -688,6 +688,24 @@ class AutoReplyService:
                         "matched_template": ticket.get("matched_template"),
                         "_from": "bridge_polish",
                     }
+                    # 代拍分区间信息带过去，润色时同样锁价、允许区间内还价
+                    for k in (
+                        "_daipai", "_daipai_min", "_daipai_max", "_daipai_allowed", "faceValue",
+                    ):
+                        if k in ticket:
+                            quote[k] = ticket[k]
+
+                    # 商品档案知识（代拍规则答案等）也注入润色
+                    polish_knowledge = ""
+                    try:
+                        from common.services.item_profile_service import (
+                            load_item_profile, render_item_knowledge,
+                        )
+                        prof = await load_item_profile(s, self.cookie_id, item_id or "")
+                        polish_knowledge = render_item_knowledge(prof)
+                    except Exception:
+                        pass
+
                     polished = await engine.generate_reply(
                         message=message,
                         item_info=item_info,
@@ -698,6 +716,7 @@ class AutoReplyService:
                         db_session=s,
                         skip_wait=True,
                         ticket_quote=quote,
+                        item_knowledge=polish_knowledge,
                     )
                     if polished and polished.strip():
                         text = polished.strip()
@@ -820,7 +839,29 @@ class AutoReplyService:
                 except Exception:
                     pass
 
-            ticket = await ask_ticket(message, quote_hint=item_hint, account_id=receiver)
+            # 代拍商品：不查群、不查票务，价目表直接出价（含话术轮换/风控，走同一条发送链）
+            from common.services.item_profile_service import (
+                load_item_profile, build_daipai_ticket,
+            )
+            daipai_ticket = None
+            try:
+                async with async_session_maker() as ps:
+                    prof = await load_item_profile(ps, receiver, item_id or "")
+                    if prof and prof.business_type == "daipai":
+                        daipai_ticket = build_daipai_ticket(prof, message)
+                        if daipai_ticket is None:
+                            log_payload["decision_reason"] = "daipai_no_match"
+                            log_payload.setdefault("context_snapshot", {})["ticket_bridge"] = {
+                                "question": message, "skipped": "daipai_no_match",
+                            }
+                            logger.info(f"【{self.cookie_id}】代拍价目表无对应项，不发价")
+                            return False
+            except Exception as _e:
+                logger.warning(f"【{self.cookie_id}】读商品档案失败，回退票务查价: {_e}")
+
+            ticket = daipai_ticket
+            if ticket is None:
+                ticket = await ask_ticket(message, quote_hint=item_hint, account_id=receiver)
             if not ticket:
                 return False
             answer = str(ticket.get("answer") or ticket.get("reply") or "").strip()
@@ -2783,13 +2824,34 @@ class AutoReplyService:
             if reply_trace is not None:
                 reply_trace.setdefault("context_snapshot", {})["ai_item_info"] = item_info
 
+            # —— 商品档案：第 3 层知识 + 代拍分流 ——
+            from common.services.item_profile_service import (
+                load_item_profile, render_item_knowledge, build_daipai_ticket,
+            )
+            item_profile = await load_item_profile(session, self.cookie_id, item_id or "")
+            item_knowledge = render_item_knowledge(item_profile)
+            daipai_ticket = build_daipai_ticket(item_profile, send_message) if item_profile else None
+            if daipai_ticket is not None:
+                logger.info(
+                    f"【{self.cookie_id}】代拍商品走自带价目表（不查群）: {daipai_ticket.get('reply')}"
+                )
+                if reply_trace is not None:
+                    reply_trace.setdefault("context_snapshot", {})["item_profile_daipai"] = daipai_ticket.get("reply")
+
             # —— 票务报价注入 ——
             # 客户问价时，价格必须由票务系统算，AI 只负责说人话。
+            # 代拍商品例外：价格来自档案价目表，不查票务系统。
             # 优先复用同一条消息里票务桥已经查到的结果（避免重复请求），没有就现查。
             ticket_quote: Optional[Dict[str, Any]] = None
             try:
                 from app.core.config import get_settings as _get_ws_settings
-                if _get_ws_settings().ticket_bridge_enabled:
+                if daipai_ticket is not None:
+                    ticket_quote = daipai_ticket
+                elif item_profile is not None and item_profile.business_type == "daipai":
+                    # 代拍商品但价目表没命中：不查群、不编价，让 AI 反问清楚
+                    ticket_quote = {"_no_source": True, "_from": "daipai_no_match"}
+                    logger.info(f"【{self.cookie_id}】代拍价目表无对应项，AI 反问不编价")
+                elif _get_ws_settings().ticket_bridge_enabled:
                     snapshot = {}
                     if reply_trace is not None:
                         snapshot = (reply_trace.get("context_snapshot") or {}).get("ticket_bridge") or {}
@@ -2843,6 +2905,7 @@ class AutoReplyService:
                 skip_wait=True,
                 ticket_quote=ticket_quote,
                 chat_mode=ai_chat_mode,
+                item_knowledge=item_knowledge,
             )
             
             if reply:

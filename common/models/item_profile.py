@@ -1,0 +1,62 @@
+"""商品档案：给 AI 看的商品事实与代拍价目表。
+
+与 xy_catalog_items 解耦：商品数据从闲鱼抓取会被覆盖，档案是本系统自己维护的，
+不会被同步任务改写。一个商品（account_id + item_id）一份档案，分纸质票/代拍两类。
+
+- 纸质票：绑定票务模板，价格走微信群实时行情（现有 /api/ask 链路）。
+- 代拍：不查群，价格来自 price_table（按票面 × 开票批次 × 座位类型的价目表）。
+"""
+from __future__ import annotations
+
+from datetime import datetime
+
+from sqlalchemy import BigInteger, DateTime, Index, JSON, String, Text
+from sqlalchemy.orm import Mapped, mapped_column
+
+from common.db.base_class import Base
+
+# 业务类型
+TYPE_PAPER = "paper"
+TYPE_DAIPAI = "daipai"
+
+
+class ItemProfile(Base):
+    """商品档案表"""
+
+    __tablename__ = "xy_item_profiles"
+    __table_args__ = (
+        Index("uk_item_profile_account_item", "account_id", "item_id", unique=True),
+        Index("idx_item_profile_owner", "owner_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True, comment="主键ID")
+    owner_id: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, index=True, comment="归属用户ID")
+    account_id: Mapped[str] = mapped_column(String(80), nullable=False, comment="所属闲鱼账号ID")
+    item_id: Mapped[str] = mapped_column(String(80), nullable=False, comment="闲鱼商品ID")
+
+    business_type: Mapped[str] = mapped_column(
+        String(20), nullable=False, default=TYPE_PAPER, comment="业务类型：paper纸质票/daipai代拍"
+    )
+
+    # 纸质票：绑定票务模板ID；为空则回退标题关键词猜。代拍类型不需要。
+    template_id: Mapped[str] = mapped_column(String(80), default="", comment="绑定的票务模板ID")
+
+    # 通用事实（给 AI 的「是什么」）
+    artist: Mapped[str] = mapped_column(String(120), default="", comment="艺人/演出名")
+    venue: Mapped[str] = mapped_column(String(160), default="", comment="场馆")
+    show_dates: Mapped[list | None] = mapped_column(JSON, comment="演出日期列表")
+    face_values: Mapped[list | None] = mapped_column(JSON, comment="票面清单（含 VIP/SVIP 票档）")
+    seat_notes: Mapped[str] = mapped_column(Text, default="", comment="单机/连座/三连/四连等基础解释")
+    area_notes: Mapped[str] = mapped_column(Text, default="", comment="区域/座次说明")
+    extra_notes: Mapped[str] = mapped_column(Text, default="", comment="其它补充事实")
+
+    # 代拍价目表：[{face, round, seat_type, min, max}]
+    price_table: Mapped[list | None] = mapped_column(JSON, comment="代拍价目表")
+    # 代拍规则答案：退票规则/成功率/报价性质口径
+    rule_answers: Mapped[dict | None] = mapped_column(JSON, comment="代拍规则答案")
+
+    enabled: Mapped[bool] = mapped_column(default=True, comment="是否启用")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.now, comment="创建时间")
+    updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), default=datetime.now, onupdate=datetime.now, comment="更新时间"
+    )

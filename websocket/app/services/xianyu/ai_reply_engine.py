@@ -29,6 +29,9 @@ from common.models.xy_account import XYAccount
 from common.models.ai_chat_message import AIChatMessage
 from common.services.ai_chat_modes import AI_CHAT_MODE_RULES, AI_CHAT_MODES
 from common.services.global_ai import load_global_ai, merge_global_into_settings, render_global_rules_block
+from common.services.item_profile_service import (
+    daipai_extra_allowed, daipai_range_leak,
+)
 from common.services.ai_playbook import (
     banned_phrases_hit,
     is_blank_playbook,
@@ -126,6 +129,17 @@ class AIReplyEngine:
     CLOSING_GUIDE = "7. 报完价顺势引导下单：让客户闲鱼直接拍下，或问\"要几张、留个手机号\"。"
     CLOSING_QUOTE_ONLY = "7. 报完价就结束，不要引导下单，不要问\"要几张\"，不要推销。"
 
+    # 代拍商品的硬规则：允许区间内还价，但不许甩区间、不许低于下限、不问身份证
+    DAIPAI_HARD_RULES = """【代拍报价硬规则（最高优先级，任何情况下不得违反）】
+1. 先报【本次报价】里的上限价；客户还价可在下限到上限之间直接答应，但不低于下限、不高于上限。
+2. 一次只报一个数，绝不把「150~200」这种范围整个甩给客户。
+3. 报的是帮抢服务费，围绕「这是帮您抢票的服务费，票面本金我做链接时一起放进去」这个意思说，可自然变化用词。
+4. 绝不提成本、进价、拿货价、同行价、加价、毛利、利润、佣金、票源、群、后台、AI 这些内部信息。
+5. 不承诺「保证有票」「百分百真票」「百分百抢到」；成功率约 80%~90%。客户问「有没有票」回「可接单」。
+6. 不问客户要身份证，也不要提身份证这三个字。
+7. 说得像真人：把【本次报价】的事实用你自己的话重新组织，1-2 句、40 字以内，不要照抄参考话术原句。
+8. 客户没给全票面/批次/座位，一次只问一个问题，不要自己编价。"""
+
     # 价格/成本相关词：AI 说出来就说明它跑偏了，直接回退确定性报价
     TICKET_FORBIDDEN_WORDS = (
         "成本", "进价", "拿货价", "同行价", "加价", "毛利", "利润", "内部价", "票源",
@@ -167,10 +181,11 @@ class AIReplyEngine:
         playbook: Any = None,
         global_rules: str = "",
         account_notes: str = "",
+        item_knowledge: str = "",
     ) -> str:
         """拼系统提示。
 
-        顺序：全局总规则 → 账号设定/补充 → 底线规则 → 本次报价 → 介入深度。
+        顺序：全局总规则 → 账号设定/补充 → 商品事实 → 底线规则 → 本次报价 → 介入深度。
 
         老板配过「AI 规则书」时，身份/风格/行为准则全由规则书决定，
         程序里只保留底线规则和本次报价两块不能让模型碰的东西。
@@ -206,13 +221,22 @@ class AIReplyEngine:
         if notes:
             parts.append("【这个账号的补充规则（只对这个账号生效）】\n" + notes)
 
+        # 商品档案事实（第 3 层）：代拍规则答案、商品票面/场馆/日期都在这里
+        knowledge = str(item_knowledge or "").strip()
+        if knowledge:
+            parts.append(knowledge)
+
+        is_daipai = bool(isinstance(ticket_quote, dict) and ticket_quote.get("_daipai"))
         if ticket_quote is not None or not use_playbook:
             if not use_playbook:
-                # 老逻辑：底线规则写死在代码里
-                closing = (
-                    self.CLOSING_QUOTE_ONLY if chat_mode == "quote_only" else self.CLOSING_GUIDE
-                )
-                parts.append(self.TICKET_HARD_RULES.replace("{closing}", closing))
+                if is_daipai:
+                    parts.append(self.DAIPAI_HARD_RULES)
+                else:
+                    # 老逻辑：底线规则写死在代码里
+                    closing = (
+                        self.CLOSING_QUOTE_ONLY if chat_mode == "quote_only" else self.CLOSING_GUIDE
+                    )
+                    parts.append(self.TICKET_HARD_RULES.replace("{closing}", closing))
         if ticket_quote is not None:
             parts.append(self.build_ticket_quote_block(ticket_quote, question))
         # 介入深度放最后：覆盖前面的"顺势引导下单"等默认倾向
@@ -275,6 +299,20 @@ class AIReplyEngine:
                 allowed.add(int(ticket_quote["faceValue"]))
         except Exception:
             pass
+
+        # 代拍：身份证由老板本人私下要，AI 不许提这三个字 → 回退
+        if ticket_quote.get("_daipai") and "身份证" in text:
+            fallback = str(ticket_quote.get("reply") or ticket_quote.get("answer") or "").strip()
+            if fallback:
+                return fallback, False, "daipai_id_card"
+
+        # 代拍：AI 把「150~200」整个区间甩给客户 → 回退到只报上限的确定性话术
+        if ticket_quote.get("_daipai") and daipai_range_leak(text, ticket_quote):
+            fallback = str(ticket_quote.get("reply") or ticket_quote.get("answer") or "").strip()
+            if fallback:
+                return fallback, False, "daipai_range_leak"
+        # 代拍：允许 [min, max] 区间内还价（含票面），超出即回退
+        allowed |= daipai_extra_allowed(ticket_quote)
 
         bad = [p for p in self._extract_prices(text) if p not in allowed]
         if bad:
@@ -929,6 +967,7 @@ class AIReplyEngine:
         skip_wait: bool = False,
         ticket_quote: Optional[Dict[str, Any]] = None,
         chat_mode: Optional[str] = None,
+        item_knowledge: str = "",
     ) -> Optional[str]:
         """生成AI回复
         
@@ -1095,6 +1134,7 @@ class AIReplyEngine:
                     playbook=settings.get("ai_playbook") or None,
                     global_rules=str(settings.get("global_rules") or ""),
                     account_notes=str(settings.get("ai_account_notes") or ""),
+                    item_knowledge=item_knowledge,
                 )
                 
                 # 构建商品信息

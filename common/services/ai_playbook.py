@@ -391,6 +391,11 @@ def render_ticket_quote(quote: Any, question: str = "") -> str:
             lines.append(f"对客单价：{unit} 元/张")
         if qty:
             lines.append(f"本次数量：{qty} 张" + (f"，总价：{total} 元" if total else ""))
+    # 代拍：明确写出可还价区间，避免 AI 把「对客单价」当死数或不知道下限
+    if quote.get("_daipai"):
+        mn, mx = quote.get("_daipai_min"), quote.get("_daipai_max")
+        if mn is not None and mx is not None:
+            lines.append(f"先报 {mx}，客户还价可让到 {mn}，但不低于 {mn}；一次只报一个数。")
     if quote.get("faceValue"):
         lines.append(f"票面：{quote['faceValue']} 元")
     if quote.get("where"):
@@ -425,7 +430,10 @@ def render_ticket_quote(quote: Any, question: str = "") -> str:
             "不能拍胸口保证就是这个位置这个价。"
         )
     elif level == "yes":
-        lines.append("结论=确定有：可以直接报这个价，并引导客户拍下。")
+        if quote.get("_daipai"):
+            lines.append("结论=可接单：可以按上面的帮抢价回复，但不承诺百分百抢到。")
+        else:
+            lines.append("结论=确定有：可以直接报这个价，并引导客户拍下。")
 
     quote_block = "【本次报价（唯一价格来源）】\n" + "\n".join(lines)
     if kb_lines:

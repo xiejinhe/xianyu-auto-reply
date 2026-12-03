@@ -2000,6 +2000,32 @@ class DatabaseInitializer:
                 INDEX idx_owned_ticket_tpl (account_id, template_name)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='自有票库存表';
         """,
+
+        # 56. 商品档案表（给 AI 看的商品事实与代拍价目表，与抓取的商品数据解耦）
+        "xy_item_profiles": """
+            CREATE TABLE IF NOT EXISTS xy_item_profiles (
+                id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '主键ID',
+                owner_id BIGINT NOT NULL DEFAULT 0 COMMENT '归属用户ID',
+                account_id VARCHAR(80) NOT NULL COMMENT '所属闲鱼账号ID',
+                item_id VARCHAR(80) NOT NULL COMMENT '闲鱼商品ID',
+                business_type VARCHAR(20) NOT NULL DEFAULT 'paper' COMMENT '业务类型：paper纸质票/daipai代拍',
+                template_id VARCHAR(80) DEFAULT '' COMMENT '绑定的票务模板ID',
+                artist VARCHAR(120) DEFAULT '' COMMENT '艺人/演出名',
+                venue VARCHAR(160) DEFAULT '' COMMENT '场馆',
+                show_dates JSON DEFAULT NULL COMMENT '演出日期列表',
+                face_values JSON DEFAULT NULL COMMENT '票面清单（含VIP/SVIP票档）',
+                seat_notes TEXT COMMENT '单机/连座/三连/四连等基础解释',
+                area_notes TEXT COMMENT '区域/座次说明',
+                extra_notes TEXT COMMENT '其它补充事实',
+                price_table JSON DEFAULT NULL COMMENT '代拍价目表',
+                rule_answers JSON DEFAULT NULL COMMENT '代拍规则答案',
+                enabled TINYINT(1) NOT NULL DEFAULT 1 COMMENT '是否启用',
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+                UNIQUE KEY uk_item_profile_account_item (account_id, item_id),
+                INDEX idx_item_profile_owner (owner_id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='商品档案表';
+        """,
     }
     
     # 字段迁移定义：表名 -> [(字段名, 字段定义, 在哪个字段后面)]

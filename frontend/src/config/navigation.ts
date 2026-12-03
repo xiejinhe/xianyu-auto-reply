@@ -135,6 +135,7 @@ export const mainNavItems: NavEntry[] = [
   { key: 'message-logs', icon: ScrollText, label: '消息日志', path: '/message-logs' },
   { key: 'ticket-bridge', icon: Ticket, label: '闲鱼问价台', path: '/ticket-bridge' },
   { key: 'owned-tickets', icon: PackageCheck, label: '自有票库存', path: '/owned-tickets' },
+  { key: 'item-profiles', icon: BookOpen, label: '商品档案', path: '/item-profiles' },
   { key: 'quote-templates', icon: MessageSquareQuote, label: '话术模板', path: '/quote-templates' },
   { key: 'ai-global', icon: Key, label: 'AI 总控', path: '/ai-global' },
   { key: 'ai-playbook', icon: Bot, label: 'AI 规则书', path: '/ai-playbook' },

@@ -1,0 +1,359 @@
+"""商品档案 API：给 AI 看的商品事实与代拍价目表。
+
+档案与抓取的商品数据解耦，按 account_id + item_id 唯一。
+两类商品：paper（纸质票，查群）/ daipai（代拍，自带价目表）。
+
+权限：系统设置 item_profile.editable_users 是允许编辑的用户ID列表（JSON数组）；
+留空 = 所有登录用户可改（当前单人使用），未来开子系统勾选用户即可收紧。
+"""
+from __future__ import annotations
+
+import csv
+import io
+import json
+from typing import Any, Optional
+
+from fastapi import APIRouter, Depends, UploadFile, File
+from fastapi.responses import PlainTextResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import get_current_active_user, get_db_session
+from common.models import ItemProfile, SystemSetting, User, XYAccount
+from common.schemas.common import ApiResponse
+
+router = APIRouter(prefix="/item-profiles")
+
+EDIT_USERS_KEY = "item_profile.editable_users"
+
+
+def _json_list(value: Any) -> list:
+    if isinstance(value, list):
+        return value
+    if not value:
+        return []
+    try:
+        data = json.loads(str(value))
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+async def _may_edit(db: AsyncSession, user: User) -> bool:
+    """名单为空=所有人可改；否则只有名单内用户（管理员始终可改）。"""
+    row = (await db.execute(select(SystemSetting).where(SystemSetting.key == EDIT_USERS_KEY))).scalar_one_or_none()
+    allowed = _json_list(row.value if row else "[]")
+    if not allowed:
+        return True
+    if user.id in [int(x) for x in allowed if str(x).isdigit()]:
+        return True
+    from common.models import UserRole
+    return user.role == UserRole.ADMIN
+
+
+def _data(p: ItemProfile) -> dict:
+    return {
+        "id": p.id,
+        "owner_id": p.owner_id,
+        "account_id": p.account_id,
+        "item_id": p.item_id,
+        "business_type": p.business_type or "paper",
+        "template_id": p.template_id or "",
+        "artist": p.artist or "",
+        "venue": p.venue or "",
+        "show_dates": _json_list(p.show_dates),
+        "face_values": p.face_values or [],
+        "seat_notes": p.seat_notes or "",
+        "area_notes": p.area_notes or "",
+        "extra_notes": p.extra_notes or "",
+        "price_table": _json_list(p.price_table),
+        "rule_answers": p.rule_answers or {},
+        "enabled": bool(p.enabled),
+        "created_at": p.created_at.isoformat() if p.created_at else None,
+        "updated_at": p.updated_at.isoformat() if p.updated_at else None,
+    }
+
+
+class ProfileRequest(BaseModel):
+    account_id: str = Field(min_length=1, max_length=80)
+    item_id: str = Field(min_length=1, max_length=80)
+    business_type: str = Field("paper", description="paper纸质票/daipai代拍")
+    template_id: str = ""
+    artist: str = ""
+    venue: str = ""
+    show_dates: list = []
+    face_values: list = []
+    seat_notes: str = ""
+    area_notes: str = ""
+    extra_notes: str = ""
+    price_table: list = []
+    rule_answers: dict = {}
+    enabled: bool = True
+
+
+class PermissionPayload(BaseModel):
+    user_ids: list = []
+
+
+def _normalize_payload(payload: ProfileRequest) -> dict:
+    bt = str(payload.business_type).strip().lower()
+    if bt not in ("paper", "daipai"):
+        bt = "paper"
+    data = payload.model_dump()
+    data["business_type"] = bt
+    # show_dates / face_values 允许「12/20,12/24」这类逗号串
+    for key in ("show_dates", "face_values"):
+        val = data.get(key)
+        if isinstance(val, str):
+            data[key] = [x.strip() for x in val.replace("，", ",").split(",") if x.strip()]
+    # 代拍价目表：确保数值字段是数字、范围合法（min<=max）
+    table = []
+    for row in data.get("price_table") or []:
+        if not isinstance(row, dict):
+            continue
+        try:
+            mn = int(float(row.get("min") or 0))
+            mx = int(float(row.get("max") or mn))
+        except (TypeError, ValueError):
+            continue
+        if mx < mn:
+            mn, mx = mx, mn
+        table.append({
+            "face": str(row.get("face") or "").strip(),
+            "round": str(row.get("round") or "").strip(),
+            "seat_type": str(row.get("seat_type") or "").strip(),
+            "min": mn,
+            "max": mx,
+        })
+    data["price_table"] = table
+    return data
+
+
+@router.get("")
+async def list_profiles(
+    account_id: Optional[str] = None,
+    current_user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """档案列表，可按账号过滤。"""
+    q = select(ItemProfile)
+    if account_id:
+        q = q.where(ItemProfile.account_id == account_id)
+    q = q.order_by(ItemProfile.id.desc())
+    rows = (await db.execute(q)).scalars().all()
+    return ApiResponse(success=True, data=[_data(p) for p in rows])
+
+
+@router.get("/permission")
+async def get_permission(
+    current_user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """查询编辑权限名单 + 全部用户，供管理页面勾选。"""
+    row = (await db.execute(select(SystemSetting).where(SystemSetting.key == EDIT_USERS_KEY))).scalar_one_or_none()
+    allowed = _json_list(row.value if row else "[]")
+    users = (await db.execute(select(User).order_by(User.id))).scalars().all()
+    return ApiResponse(success=True, data={
+        "editable_user_ids": [int(x) for x in allowed if str(x).isdigit()],
+        "can_edit": await _may_edit(db, current_user),
+        "users": [{"id": u.id, "username": u.username, "role": str(u.role)} for u in users],
+    })
+
+
+@router.put("/permission")
+async def set_permission(
+    payload: PermissionPayload,
+    current_user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """设置编辑名单（仅管理员）。"""
+    from common.models import UserRole
+    if current_user.role != UserRole.ADMIN:
+        return ApiResponse(success=False, message="只有管理员能改权限名单")
+    ids = [int(x) for x in payload.user_ids if str(x).isdigit()]
+    row = (await db.execute(select(SystemSetting).where(SystemSetting.key == EDIT_USERS_KEY))).scalar_one_or_none()
+    if row:
+        row.value = json.dumps(ids)
+    else:
+        db.add(SystemSetting(key=EDIT_USERS_KEY, value=json.dumps(ids), description="商品档案编辑用户ID列表"))
+    await db.commit()
+    return ApiResponse(success=True, message="权限名单已保存")
+
+
+@router.get("/options")
+async def item_options(
+    current_user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """给配置页用：所有（账号ID + 商品ID + 标题）选项，含已建档案的标记。"""
+    from common.models import XYCatalogItem
+    rows = (await db.execute(
+        select(XYCatalogItem, XYAccount)
+        .join(XYAccount, XYCatalogItem.account_pk == XYAccount.id)
+        .order_by(XYCatalogItem.id.desc())
+        .limit(500)
+    )).all()
+    profiles = (await db.execute(select(ItemProfile))).scalars().all()
+    pmap = {(p.account_id, p.item_id): p for p in profiles}
+    out = []
+    for item, acc in rows:
+        prof = pmap.get((acc.account_id, item.item_id))
+        out.append({
+            "account_id": acc.account_id,
+            "item_id": item.item_id,
+            "title": item.title or "",
+            "account_name": acc.display_name or acc.remark or acc.account_id,
+            "profile": _data(prof) if prof else None,
+        })
+    return ApiResponse(success=True, data=out)
+
+
+@router.get("/templates")
+async def template_options(
+    current_user: User = Depends(get_current_active_user),
+):
+    """从票务系统拉模板列表，供纸质票绑定。"""
+    import httpx
+    from app.core.config import get_settings as get_ws_settings
+    url = get_ws_settings().ticket_bridge_url.rstrip("/") + "/api/templates"
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            resp = await client.get(url)
+            data = resp.json()
+        templates = data.get("templates") if isinstance(data, dict) else data
+        if not isinstance(templates, list):
+            templates = []
+        return ApiResponse(success=True, data=[
+            {"id": str(t.get("_id") or t.get("id") or ""), "name": t.get("name") or ""}
+            for t in templates if isinstance(t, dict)
+        ])
+    except Exception as e:
+        return ApiResponse(success=False, message=f"拉取票务模板失败：{e}")
+
+
+@router.get("/{account_id}/{item_id}")
+async def get_profile(
+    account_id: str,
+    item_id: str,
+    current_user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db_session),
+):
+    p = (await db.execute(
+        select(ItemProfile).where(
+            ItemProfile.account_id == account_id, ItemProfile.item_id == item_id
+        )
+    )).scalars().first()
+    if not p:
+        return ApiResponse(success=True, data=None)
+    return ApiResponse(success=True, data=_data(p))
+
+
+@router.put("")
+async def save_profile(
+    payload: ProfileRequest,
+    current_user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db_session),
+):
+    if not await _may_edit(db, current_user):
+        return ApiResponse(success=False, message="你没有编辑商品档案的权限")
+    data = _normalize_payload(payload)
+    p = (await db.execute(
+        select(ItemProfile).where(
+            ItemProfile.account_id == data["account_id"], ItemProfile.item_id == data["item_id"]
+        )
+    )).scalars().first()
+    if p:
+        for key, value in data.items():
+            if key in ("account_id", "item_id", "owner_id"):
+                continue
+            setattr(p, key, value)
+    else:
+        p = ItemProfile(owner_id=current_user.id, **data)
+        db.add(p)
+    await db.commit()
+    await db.refresh(p)
+    return ApiResponse(success=True, message="商品档案已保存", data=_data(p))
+
+
+@router.delete("/{account_id}/{item_id}")
+async def delete_profile(
+    account_id: str,
+    item_id: str,
+    current_user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db_session),
+):
+    if not await _may_edit(db, current_user):
+        return ApiResponse(success=False, message="你没有编辑商品档案的权限")
+    p = (await db.execute(
+        select(ItemProfile).where(
+            ItemProfile.account_id == account_id, ItemProfile.item_id == item_id
+        )
+    )).scalars().first()
+    if p:
+        await db.delete(p)
+        await db.commit()
+    return ApiResponse(success=True, message="已删除")
+
+
+@router.get("/csv-template")
+async def csv_template():
+    """下载代拍价目表导入模板。"""
+    content = (
+        "account_id,item_id,face,round,seat_type,min,max\n"
+        "2207900297890,1104839433994,980,一开,单机,150,200\n"
+        "2207900297890,1104839433994,980,二开,三连,300,400\n"
+    )
+    return PlainTextResponse(
+        content="\ufeff" + content,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="item_profile_template.csv"'},
+    )
+
+
+@router.post("/batch-csv")
+async def batch_import_csv(
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """批量导入代拍价目表。CSV 列：account_id,item_id,face,round,seat_type,min,max,business_type"""
+    if not await _may_edit(db, current_user):
+        return ApiResponse(success=False, message="你没有编辑商品档案的权限")
+    raw = (await file.read()).decode("utf-8-sig", errors="replace")
+    reader = csv.DictReader(io.StringIO(raw))
+    count = 0
+    errors = []
+    grouped: dict[tuple[str, str], list] = {}
+    for idx, row in enumerate(reader, start=2):
+        try:
+            acc = (row.get("account_id") or "").strip()
+            item = (row.get("item_id") or "").strip()
+            if not acc or not item:
+                raise ValueError("缺 account_id 或 item_id")
+            grouped.setdefault((acc, item), []).append({
+                "face": (row.get("face") or "").strip(),
+                "round": (row.get("round") or "").strip(),
+                "seat_type": (row.get("seat_type") or "").strip(),
+                "min": row.get("min") or 0,
+                "max": row.get("max") or 0,
+            })
+        except Exception as e:
+            errors.append(f"第{idx}行：{e}")
+    for (acc, item), table in grouped.items():
+        p = (await db.execute(
+            select(ItemProfile).where(
+                ItemProfile.account_id == acc, ItemProfile.item_id == item
+            )
+        )).scalars().first()
+        if p:
+            p.business_type = "daipai"
+            p.price_table = table
+        else:
+            db.add(ItemProfile(
+                owner_id=current_user.id, account_id=acc, item_id=item,
+                business_type="daipai", price_table=table,
+            ))
+        count += 1
+    await db.commit()
+    return ApiResponse(success=True, message=f"已导入 {count} 个商品", data={"count": count, "errors": errors})

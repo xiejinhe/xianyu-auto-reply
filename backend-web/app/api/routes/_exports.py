@@ -22,6 +22,7 @@ from . import (
     ticket_bridge,
     qq_notify,
     owned_tickets,
+    item_profiles,
     quote_templates,
     ai_playbook,
     ai_global,
@@ -167,6 +168,7 @@ api_router.include_router(feedback.router, prefix="/feedbacks", tags=["反馈管
 api_router.include_router(advertisements.router, prefix="/advertisements", tags=["广告管理"])
 api_router.include_router(auto_reply_logs.router, tags=["消息日志"])
 api_router.include_router(ticket_bridge.router, prefix="/ticket-bridge", tags=["票务桥调试"])
+api_router.include_router(item_profiles.router, tags=["商品档案"])  # 已定义prefix="/item-profiles"
 api_router.include_router(qq_notify.router, prefix="/qq-notify", tags=["QQ通知"])
 api_router.include_router(account_login_logs.router, tags=["账号登录日志"])
 api_router.include_router(user_login_logs.router, tags=["用户登录日志"])

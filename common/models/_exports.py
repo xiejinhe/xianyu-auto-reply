@@ -70,6 +70,7 @@ from common.models.ai_listing_task import AiListingTask, AiListingTaskItem
 from common.models.auto_relist_rule import AutoRelistRule
 from common.models.auto_relist_event import AutoRelistEvent
 from common.models.relist_association_migration import RelistAssociationMigration
+from common.models.item_profile import ItemProfile
 
 __all__ = [
     "User",
@@ -146,4 +147,5 @@ __all__ = [
     "AutoRelistEvent",
     "RelistAssociationMigration",
     "OwnedTicket",
+    "ItemProfile",
 ]
