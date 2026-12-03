@@ -8,13 +8,13 @@
 import { useState, useEffect, useMemo } from 'react'
 import {
   RefreshCw, Plus, Trash2, Save, Upload, Shield, Eye, X, FileDown, BookOpen,
-  Link2, Check,
+  Link2, Check, Search, Sparkles, Package, CheckCircle2,
 } from 'lucide-react'
 import {
   listProfiles, itemOptions, getProfileById, saveProfile, deleteProfileById,
-  templateOptions, getPermission, setPermission, batchImportCsv,
+  templateOptions, getPermission, setPermission, batchImportCsv, normalizeFaceValues,
   emptyProfile, type ItemProfile, type ItemOption, type ProfileTarget,
-  type PriceRow, type PermissionInfo,
+  type PriceRow, type PermissionInfo, type FaceValue,
 } from '@/api/itemProfiles'
 import { useUIStore } from '@/store/uiStore'
 import { ConfirmModal } from '@/components/common/ConfirmModal'
@@ -22,6 +22,77 @@ import { getApiErrorMessage } from '@/utils/request'
 
 const ROUNDS = ['一开', '二开', '三开']
 const SEATS = ['单机', '二连', '三连', '四连']
+/** 区域候选；代拍绝大多数按内场/看台定价，VIP/SVIP 这类少数情况也能填 */
+const AREAS = ['内场', '看台', 'VIP', 'SVIP']
+
+/** 统一卡片外壳，跟 AIGlobal 等页面一致 */
+function Card({ title, icon, extra, children, tone = 'default' }: {
+  title?: string
+  icon?: React.ReactNode
+  extra?: React.ReactNode
+  children: React.ReactNode
+  tone?: 'default' | 'blue' | 'amber'
+}) {
+  const toneCls = tone === 'blue'
+    ? 'border-blue-200 dark:border-blue-900/50 bg-blue-50/60 dark:bg-blue-950/20'
+    : tone === 'amber'
+      ? 'border-amber-200 dark:border-amber-900/50 bg-amber-50/50 dark:bg-amber-950/20'
+      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/40'
+  return (
+    <section className={`rounded-xl border ${toneCls} p-5 space-y-3`}>
+      {(title || extra) && (
+        <div className="flex items-center justify-between">
+          <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-2">
+            {icon}{title}
+          </h3>
+          {extra}
+        </div>
+      )}
+      {children}
+    </section>
+  )
+}
+
+function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+  return (
+    <div className="space-y-1.5">
+      <label className="text-xs font-medium text-slate-600 dark:text-slate-300">{label}</label>
+      {children}
+      {hint && <p className="text-[11px] text-slate-400">{hint}</p>}
+    </div>
+  )
+}
+
+function RuleField({ label, value, placeholder, onChange }: {
+  label: string; value?: string; placeholder?: string; onChange: (v: string) => void
+}) {
+  return (
+    <div className="space-y-1.5">
+      <label className="text-xs font-medium text-slate-600 dark:text-slate-300">{label}</label>
+      <textarea value={value || ''} onChange={e => onChange(e.target.value)} placeholder={placeholder} rows={2}
+        className="input-ios w-full resize-y text-xs leading-relaxed" />
+    </div>
+  )
+}
+
+function TypeCard({ active, onClick, title, desc, icon }: {
+  active: boolean; onClick: () => void; title: string; desc: string; icon: React.ReactNode
+}) {
+  return (
+    <button type="button" onClick={onClick}
+      className={`flex-1 text-left rounded-lg border p-3 transition-all ${
+        active
+          ? 'border-blue-400 dark:border-blue-500 bg-blue-50/70 dark:bg-blue-900/20 shadow-sm'
+          : 'border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600'
+      }`}>
+      <div className="flex items-center gap-2 text-sm font-medium text-slate-800 dark:text-slate-100">
+        {icon}{title}
+        {active && <CheckCircle2 className="w-4 h-4 text-blue-500 ml-auto" />}
+      </div>
+      <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1.5">{desc}</div>
+    </button>
+  )
+}
 
 export function ItemProfiles() {
   const { addToast } = useUIStore()
@@ -80,13 +151,13 @@ export function ItemProfiles() {
     setSelectedId(id)
     const p = await getProfileById(id).catch(() => null)
     if (p) {
-      setForm(p)
+      setForm({ ...p, face_values: normalizeFaceValues(p.face_values) })
       setDirty(false)
     }
   }
 
   const newProfile = () => {
-    setSelectedId(-1) // -1 = 新建，尚未保存
+    setSelectedId(-1) // -1 = 新建未保存
     setForm(emptyProfile())
     setDirty(false)
     setPickerOpen(true)
@@ -166,18 +237,21 @@ export function ItemProfiles() {
     if (form.artist) lines.push(`艺人或演出：${form.artist}`)
     if (form.venue) lines.push(`场馆：${form.venue}`)
     if (form.show_dates.length) lines.push(`演出日期：${form.show_dates.join('、')}`)
-    if (form.face_values.length) lines.push(`票面与票档：${form.face_values.map((f: any) => typeof f === 'object' ? f.label || f.value : f).join('、')}`)
+    if (form.face_values.length) {
+      const v = normalizeFaceValues(form.face_values)
+        .map(f => f.area ? `${f.value}(${f.area})` : f.value)
+      lines.push(`票面与票档（资料库，用来判断客户说的数字属于哪片区域）：${v.join('、')}`)
+    }
     if (form.seat_notes) lines.push(`座位说明：${form.seat_notes}`)
     if (form.area_notes) lines.push(`区域说明：${form.area_notes}`)
     if (form.extra_notes) lines.push(`补充：${form.extra_notes}`)
     if (form.business_type === 'daipai') {
-      lines.push('')
-      lines.push('【代拍价目表】')
+      lines.push('', '【代拍价目表】')
       form.price_table.forEach(r => {
-        lines.push(`${r.face} ${r.round} ${r.seat_type}：${r.min === r.max ? r.max : `${r.min}~${r.max}`}`)
+        const label = [r.area, r.face, r.round, r.seat_type].filter(Boolean).join(' ')
+        lines.push(`${label}：${r.min === r.max ? r.max : `${r.min}~${r.max}`}`)
       })
-      lines.push('')
-      lines.push('【代拍规则答案】')
+      lines.push('', '【代拍规则答案】')
       Object.values(form.rule_answers).forEach(v => { if (v) lines.push(String(v)) })
     }
     setPreviewText(lines.join('\n'))
@@ -185,14 +259,26 @@ export function ItemProfiles() {
   }
 
   const addPriceRow = () => {
-    update('price_table', [...form.price_table, { face: '', round: '一开', seat_type: '单机', min: 0, max: 0 }])
+    update('price_table', [...form.price_table, { area: '内场', face: '', round: '一开', seat_type: '单机', min: 0, max: 0 }])
   }
   const updatePriceRow = (i: number, key: keyof PriceRow, value: any) => {
-    const rows = form.price_table.map((r, idx) => idx === i ? { ...r, [key]: value } : r)
-    update('price_table', rows)
+    update('price_table', form.price_table.map((r, idx) => idx === i ? { ...r, [key]: value } : r))
   }
   const removePriceRow = (i: number) => {
     update('price_table', form.price_table.filter((_, idx) => idx !== i))
+  }
+
+  // 票面资料库：值 + 区域，AI 靠它把客户说的「980」翻译成「看台」
+  const updateFaceRow = (i: number, key: keyof FaceValue, value: string) => {
+    const next = normalizeFaceValues(form.face_values)
+      .map((f, idx) => idx === i ? { ...f, [key]: value } : f)
+    update('face_values', next)
+  }
+  const addFaceRow = () => {
+    update('face_values', [...normalizeFaceValues(form.face_values), { value: '', area: '' }])
+  }
+  const removeFaceRow = (i: number) => {
+    update('face_values', normalizeFaceValues(form.face_values).filter((_, idx) => idx !== i))
   }
 
   const togglePerm = async (userId: number) => {
@@ -213,209 +299,273 @@ export function ItemProfiles() {
   const linkedCount = profiles.reduce((n, p) => n + p.targets.length, 0)
 
   return (
-    <div style={{ padding: '20px 24px', maxWidth: 1280 }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
+    <div className="space-y-5 p-6 max-w-[1400px] mx-auto">
+      {/* 页头 */}
+      <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
-          <h1 style={{ fontSize: 20, fontWeight: 600, margin: 0 }}>商品档案</h1>
-          <p style={{ fontSize: 13, color: 'var(--text-secondary)', margin: '4px 0 0' }}>
-            共 {profiles.length} 份档案，覆盖 {linkedCount} 个商品。一份档案可勾选多个账号的商品共用。
+          <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+            <BookOpen className="w-5 h-5 text-blue-500" /> 商品档案
+          </h1>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            共 {profiles.length} 份档案，覆盖 {linkedCount} 个商品。一份档案可勾选多个账号的商品共用，只给 AI 看，不影响闲鱼展示。
           </p>
         </div>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <button onClick={newProfile}><Plus size={14} /> 新建档案</button>
-          <button onClick={() => setPermOpen(true)}><Shield size={14} /> 编辑权限</button>
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '6px 12px', border: '1px solid var(--border)', borderRadius: 6, cursor: 'pointer' }}>
-            <Upload size={14} /> 批量导入 CSV
-            <input type="file" accept=".csv" onChange={handleCsv} style={{ display: 'none' }} />
+        <div className="flex items-center gap-2 flex-wrap">
+          <button className="btn-ios-primary btn-sm" onClick={newProfile}><Plus className="w-3.5 h-3.5" /> 新建档案</button>
+          <button className="btn-ios-secondary btn-sm" onClick={() => setPermOpen(true)}><Shield className="w-3.5 h-3.5" /> 编辑权限</button>
+          <label className="btn-ios-secondary btn-sm cursor-pointer">
+            <Upload className="w-3.5 h-3.5" /> 批量导入 CSV
+            <input type="file" accept=".csv" onChange={handleCsv} className="hidden" />
           </label>
-          <a href="/api/v1/item-profiles/csv-template" download style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '6px 12px', border: '1px solid var(--border)', borderRadius: 6, textDecoration: 'none' }}>
-            <FileDown size={14} /> 模板
+          <a href="/api/v1/item-profiles/csv-template" download className="btn-ios-secondary btn-sm no-underline">
+            <FileDown className="w-3.5 h-3.5" /> 模板
           </a>
-          <button onClick={load}><RefreshCw size={14} /> 刷新</button>
+          <button className="btn-ios-ghost btn-sm" onClick={load}><RefreshCw className="w-3.5 h-3.5" /> 刷新</button>
         </div>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '340px 1fr', gap: 16, alignItems: 'start' }}>
-        {/* 左：档案列表 */}
-        <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 12 }}>
-          <input
-            value={search} onChange={e => setSearch(e.target.value)}
+      <div className="grid grid-cols-1 lg:grid-cols-[300px_1fr] gap-5 items-start">
+        {/* 左：档案列表卡片 */}
+        <Card title="档案列表" icon={<Package className="w-4 h-4 text-blue-500" />}
+          extra={<span className="text-[11px] text-slate-400">{filtered.length} 份</span>}>
+          <input value={search} onChange={e => setSearch(e.target.value)}
             placeholder="搜档案名 / 艺人 / 关联商品"
-            style={{ width: '100%', padding: '8px 10px', marginBottom: 8, boxSizing: 'border-box' }}
-          />
-          <div style={{ display: 'flex', gap: 4, marginBottom: 8 }}>
+            className="input-ios w-full text-xs" />
+          <div className="flex gap-1.5">
             {(['all', 'paper', 'daipai'] as const).map(t => (
-              <button key={t} onClick={() => setFilterType(t)}
-                style={{ flex: 1, fontSize: 12, padding: '4px 0', background: filterType === t ? 'var(--primary)' : 'transparent' }}>
+              <button key={t} type="button" onClick={() => setFilterType(t)}
+                className={`flex-1 text-[11px] py-1.5 rounded-md border transition-colors ${
+                  filterType === t
+                    ? 'bg-blue-500 text-white border-blue-500'
+                    : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-slate-300'
+                }`}>
                 {t === 'all' ? '全部' : t === 'paper' ? '纸质票' : '代拍'}
               </button>
             ))}
           </div>
-          <div style={{ maxHeight: 640, overflowY: 'auto' }}>
-            {loading && <div style={{ padding: 16, color: 'var(--text-secondary)' }}>加载中…</div>}
-            {!loading && filtered.length === 0 && <div style={{ padding: 16, color: 'var(--text-secondary)' }}>还没有档案，点「新建档案」开始</div>}
+          <div className="space-y-1.5 max-h-[560px] overflow-y-auto">
+            {loading && <div className="text-xs text-slate-400 py-8 text-center">加载中…</div>}
+            {!loading && filtered.length === 0 && (
+              <div className="text-xs text-slate-400 py-10 text-center leading-relaxed">
+                还没有档案<br />点上方「新建档案」开始
+              </div>
+            )}
             {filtered.map(p => {
               const active = selectedId === p.id
+              const daipai = p.business_type === 'daipai'
               return (
-                <div key={p.id} onClick={() => openProfile(p.id!)}
-                  style={{ padding: '8px 10px', borderRadius: 6, cursor: 'pointer', marginBottom: 4,
-                    background: active ? 'var(--primary-bg)' : 'transparent',
-                    border: '1px solid ' + (active ? 'var(--primary)' : 'transparent') }}>
-                  <div style={{ fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {p.name || p.artist || '未命名档案'}
-                  </div>
-                  <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
-                    <Link2 size={11} style={{ verticalAlign: -1, marginRight: 3 }} />
-                    {p.targets.length} 个商品
-                    <span style={{ marginLeft: 6, color: p.business_type === 'daipai' ? '#d97706' : '#2563eb' }}>
-                      {p.business_type === 'daipai' ? '代拍' : '纸质票'}
+                <button key={p.id} type="button" onClick={() => openProfile(p.id!)}
+                  className={`w-full text-left rounded-lg border p-3 transition-all ${
+                    active
+                      ? 'border-blue-400 dark:border-blue-500 bg-blue-50/70 dark:bg-blue-900/20'
+                      : 'border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 hover:bg-slate-50 dark:hover:bg-slate-700/30'
+                  }`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-medium text-slate-800 dark:text-slate-100 truncate">
+                      {p.name || p.artist || '未命名档案'}
                     </span>
+                    <span className={`shrink-0 text-[10px] px-2 py-0.5 rounded-full ${
+                      daipai
+                        ? 'bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400'
+                        : 'bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400'
+                    }`}>{daipai ? '代拍' : '纸质票'}</span>
                   </div>
-                </div>
+                  <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 mt-1.5">
+                    <Link2 className="w-3 h-3" /> 关联 {p.targets.length} 个商品
+                  </div>
+                </button>
               )
             })}
           </div>
-        </div>
+        </Card>
 
-        {/* 右：配置表单 */}
-        <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 20 }}>
-          {selectedId === null ? (
-            <div style={{ padding: 60, textAlign: 'center', color: 'var(--text-secondary)' }}>
-              <BookOpen size={40} style={{ opacity: 0.4, marginBottom: 12 }} />
-              <div>从左边选一份档案，或点「新建档案」</div>
-              <div style={{ fontSize: 12, marginTop: 8 }}>档案只给 AI 看，不会影响商品在闲鱼上的展示</div>
+        {/* 右：配置表单卡片 */}
+        {selectedId === null ? (
+          <Card>
+            <div className="py-20 text-center text-slate-400">
+              <BookOpen className="w-12 h-12 mx-auto mb-4 opacity-30" />
+              <div className="text-sm">从左边选一份档案，或点「新建档案」</div>
+              <div className="text-[11px] mt-2">档案只给 AI 看，不会影响商品在闲鱼上的展示</div>
             </div>
-          ) : (
-            <>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-                <div style={{ flex: 1 }}>
-                  <input
-                    value={form.name} onChange={e => update('name', e.target.value)}
-                    placeholder="档案名称，如：汪苏泷代拍"
-                    style={{ fontSize: 16, fontWeight: 600, border: 'none', background: 'transparent', padding: 0, width: '100%' }}
-                  />
-                  <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4 }}>
-                    关联 {form.targets.length} 个商品 · 改一份，所有勾选的商品都生效
-                  </div>
-                </div>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <button onClick={showPreview}><Eye size={14} /> 看 AI 收到什么</button>
-                  {form.id && <button onClick={() => setDeleteTarget(form)}><Trash2 size={14} /> 删除</button>}
-                </div>
+          </Card>
+        ) : (
+          <div className="space-y-5">
+            {/* 档案标题卡 */}
+            <Card tone="blue" extra={
+              <div className="flex items-center gap-2">
+                <button className="btn-ios-secondary btn-sm" onClick={showPreview}><Eye className="w-3.5 h-3.5" /> 看 AI 收到什么</button>
+                {form.id && <button className="btn-ios-danger btn-sm" onClick={() => setDeleteTarget(form)}><Trash2 className="w-3.5 h-3.5" /> 删除</button>}
               </div>
+            }>
+              <input value={form.name} onChange={e => update('name', e.target.value)}
+                placeholder="档案名称，如：汪苏泷代拍"
+                className="text-lg font-semibold text-slate-900 dark:text-slate-100 bg-transparent border-none outline-none w-full placeholder:text-slate-400" />
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                关联 {form.targets.length} 个商品 · 改一份，所有勾选的商品都生效
+              </p>
+            </Card>
 
-              <Section title="关联商品（可多选，同一份档案共用规则）">
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
-                  {form.targets.map(t => {
-                    const o = optionMap.get(`${t.account_id}|${t.item_id}`)
-                    return (
-                      <span key={`${t.account_id}|${t.item_id}`} style={{
-                        display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12,
-                        padding: '4px 8px', borderRadius: 12, background: 'var(--primary-bg)',
-                      }}>
-                        {o?.title || t.item_id}
-                        <span style={{ color: 'var(--text-secondary)' }}>({o?.account_name || t.account_id})</span>
-                        <button onClick={() => handleTargets(form.targets.filter(x => x !== t))} title="移除"
-                          style={{ padding: 0, border: 'none', background: 'transparent' }}><X size={11} /></button>
-                      </span>
-                    )
-                  })}
-                  {!form.targets.length && <span style={{ fontSize: 12, color: '#dc2626' }}>尚未勾选商品</span>}
-                </div>
-                <button onClick={() => setPickerOpen(true)}><Link2 size={14} /> {form.targets.length ? '修改勾选' : '勾选商品'}</button>
-              </Section>
+            {/* 关联商品 */}
+            <Card title="关联商品" icon={<Link2 className="w-4 h-4 text-blue-500" />}
+              extra={<button className="btn-ios-secondary btn-sm" onClick={() => setPickerOpen(true)}>
+                <Link2 className="w-3.5 h-3.5" /> {form.targets.length ? '修改勾选' : '勾选商品'}
+              </button>}>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">可多选，同一份档案共用规则；一个商品只能属于一份档案。</p>
+              <div className="flex flex-wrap gap-2">
+                {form.targets.map(t => {
+                  const o = optionMap.get(`${t.account_id}|${t.item_id}`)
+                  return (
+                    <span key={`${t.account_id}|${t.item_id}`}
+                      className="inline-flex items-center gap-2 text-xs px-2.5 py-1.5 rounded-full bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
+                      <span className="max-w-[220px] truncate">{o?.title || t.item_id}</span>
+                      <span className="text-blue-400 dark:text-blue-500 text-[10px]">({o?.account_name || t.account_id})</span>
+                      <button type="button" onClick={() => handleTargets(form.targets.filter(x => x !== t))}
+                        className="hover:text-red-500" title="移除"><X className="w-3 h-3" /></button>
+                    </span>
+                  )
+                })}
+                {!form.targets.length && <span className="text-xs text-red-500">尚未勾选商品，点右上角「勾选商品」</span>}
+              </div>
+            </Card>
 
-              <Section title="业务类型">
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <TypeCard active={!isDaipai} onClick={() => update('business_type', 'paper')}
-                    title="纸质票 · 查群" desc="价格来自微信群实时行情，继续走票务系统" />
-                  <TypeCard active={isDaipai} onClick={() => update('business_type', 'daipai')}
-                    title="代拍 · 自带价" desc="价格来自下方价目表，不查群、不查票务" />
-                </div>
-              </Section>
+            {/* 业务类型 */}
+            <Card title="业务类型" icon={<Sparkles className="w-4 h-4 text-violet-500" />}>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <TypeCard active={!isDaipai} onClick={() => update('business_type', 'paper')}
+                  icon={<Package className="w-4 h-4 text-blue-500" />}
+                  title="纸质票 · 查群" desc="价格来自微信群实时行情，继续走票务系统" />
+                <TypeCard active={isDaipai} onClick={() => update('business_type', 'daipai')}
+                  icon={<Sparkles className="w-4 h-4 text-amber-500" />}
+                  title="代拍 · 自带价" desc="价格来自下方价目表，不查群、不查票务" />
+              </div>
+            </Card>
 
-              <Section title="基础事实（AI 靠这些听懂客户）">
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-                  <Field label="艺人 / 演出名"><input value={form.artist} onChange={e => update('artist', e.target.value)} placeholder="如 边伯贤" /></Field>
-                  <Field label="场馆"><input value={form.venue} onChange={e => update('venue', e.target.value)} placeholder="如 亚洲博览馆" /></Field>
-                </div>
-                <Field label="演出日期（逗号分隔）">
-                  <input value={form.show_dates.join(', ')} onChange={e => update('show_dates', e.target.value.split(/[,，]/).map(s => s.trim()).filter(Boolean))} placeholder="12/20, 12/24" />
+            {/* 基础事实 */}
+            <Card title="基础事实" icon={<BookOpen className="w-4 h-4 text-blue-500" />}
+              extra={<span className="text-[11px] text-slate-400">AI 靠这些听懂客户</span>}>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <Field label="艺人 / 演出名">
+                  <input className="input-ios w-full text-xs" value={form.artist} onChange={e => update('artist', e.target.value)} placeholder="如 边伯贤" />
                 </Field>
-                <Field label="票面 / 票档（逗号分隔，含 VIP/SVIP）">
-                  <input value={form.face_values.map((f: any) => typeof f === 'object' ? f.label || f.value : f).join(', ')}
-                    onChange={e => update('face_values', e.target.value.split(/[,，]/).map(s => s.trim()).filter(Boolean))}
-                    placeholder="980, 1680, VIP, SVIP" />
+                <Field label="场馆">
+                  <input className="input-ios w-full text-xs" value={form.venue} onChange={e => update('venue', e.target.value)} placeholder="如 亚洲博览馆" />
                 </Field>
-                <Field label="座位说明（单机 / 三连 / 四连等）">
-                  <textarea value={form.seat_notes} onChange={e => update('seat_notes', e.target.value)} rows={2}
-                    placeholder="如：单机=1张；三连=3张连座；四连=4张连座" />
-                </Field>
-                <Field label="区域 / 座次说明">
-                  <textarea value={form.area_notes} onChange={e => update('area_notes', e.target.value)} rows={2}
-                    placeholder="如：内场、看台、VIP 区的区别" />
-                </Field>
-                <Field label="其它补充事实">
-                  <textarea value={form.extra_notes} onChange={e => update('extra_notes', e.target.value)} rows={2} />
-                </Field>
-              </Section>
-
-              {isDaipai ? (
-                <>
-                  <Section title="代拍价目表（帮抢服务费，不含票面本金）">
-                    <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 8 }}>
-                      AI 先报上限，客户不接受可让到下限，但不低于下限、不把区间甩给客户。
+              </div>
+              <Field label="演出日期" hint="逗号分隔">
+                <input className="input-ios w-full text-xs" value={form.show_dates.join(', ')}
+                  onChange={e => update('show_dates', e.target.value.split(/[,，]/).map(s => s.trim()).filter(Boolean))} placeholder="12/20, 12/24" />
+              </Field>
+              <Field label="票面 / 票档（资料库）"
+                hint="标注每个票面属于内场还是看台，AI 才能听懂客户说的「980」到底问的是哪片区域">
+                <div className="space-y-2">
+                  {normalizeFaceValues(form.face_values).map((f, i) => (
+                    <div key={i} className="grid grid-cols-[1fr_1fr_32px] gap-2 items-center">
+                      <input className="input-ios w-full text-xs" value={f.value}
+                        onChange={e => updateFaceRow(i, 'value', e.target.value)}
+                        placeholder="980 或 SVIP" />
+                      <input className="input-ios w-full text-xs" list="item-profile-area-options" value={f.area}
+                        onChange={e => updateFaceRow(i, 'area', e.target.value)}
+                        placeholder="内场 / 看台" />
+                      <button type="button" className="btn-ios-ghost btn-sm !px-1.5" onClick={() => removeFaceRow(i)} title="删除">
+                        <X className="w-3.5 h-3.5" />
+                      </button>
                     </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 0.7fr 0.7fr 32px', gap: 6, fontSize: 12, marginBottom: 4 }}>
-                      <span>票面</span><span>批次</span><span>座位</span><span>下限</span><span>上限</span><span />
-                    </div>
-                    {form.price_table.map((row, i) => (
-                      <div key={i} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 0.7fr 0.7fr 32px', gap: 6, marginBottom: 6 }}>
-                        <input value={row.face} onChange={e => updatePriceRow(i, 'face', e.target.value)} placeholder="980" />
-                        <select value={row.round} onChange={e => updatePriceRow(i, 'round', e.target.value)}>
-                          {ROUNDS.map(r => <option key={r}>{r}</option>)}
-                        </select>
-                        <select value={row.seat_type} onChange={e => updatePriceRow(i, 'seat_type', e.target.value)}>
-                          {SEATS.map(r => <option key={r}>{r}</option>)}
-                        </select>
-                        <input type="number" value={row.min} onChange={e => updatePriceRow(i, 'min', Number(e.target.value))} />
-                        <input type="number" value={row.max} onChange={e => updatePriceRow(i, 'max', Number(e.target.value))} />
-                        <button onClick={() => removePriceRow(i)} title="删除"><X size={14} /></button>
-                      </div>
-                    ))}
-                    <button onClick={addPriceRow}><Plus size={14} /> 加一行</button>
-                  </Section>
+                  ))}
+                  {!normalizeFaceValues(form.face_values).length && (
+                    <p className="text-[11px] text-slate-400">还没有票面。按区域定价时也可以不填，但填了 AI 才能听懂客户报的票面数字。</p>
+                  )}
+                  <button type="button" className="btn-ios-secondary btn-sm self-start" onClick={addFaceRow}>
+                    <Plus className="w-3.5 h-3.5" /> 加一个票面
+                  </button>
+                </div>
+              </Field>
+              <datalist id="item-profile-area-options">
+                {AREAS.map(a => <option key={a} value={a} />)}
+              </datalist>
+              <Field label="座位说明" hint="单机 / 三连 / 四连等">
+                <textarea className="input-ios w-full resize-y text-xs leading-relaxed" rows={2}
+                  value={form.seat_notes} onChange={e => update('seat_notes', e.target.value)}
+                  placeholder="如：单机=1张；三连=3张连座；四连=4张连座" />
+              </Field>
+              <Field label="区域 / 座次说明">
+                <textarea className="input-ios w-full resize-y text-xs leading-relaxed" rows={2}
+                  value={form.area_notes} onChange={e => update('area_notes', e.target.value)}
+                  placeholder="如：内场、看台、VIP 区的区别" />
+              </Field>
+              <Field label="其它补充事实">
+                <textarea className="input-ios w-full resize-y text-xs leading-relaxed" rows={2}
+                  value={form.extra_notes} onChange={e => update('extra_notes', e.target.value)} />
+              </Field>
+            </Card>
 
-                  <Section title="代拍规则答案">
+            {/* 代拍专属 */}
+            {isDaipai ? (
+              <>
+                <Card title="代拍价目表" icon={<Sparkles className="w-4 h-4 text-amber-500" />}
+                  extra={<span className="text-[11px] text-amber-600 dark:text-amber-400">帮抢服务费，不含票面本金</span>}>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    按<b>区域</b>定价（内场 / 看台为主，少数特殊演出内场反而更便宜），票面留空即可。
+                    只有个别演出是按票面分档定价的，那就填票面、区域留空——两种都支持。
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    AI 先报上限，客户不接受可让到下限，但不低于下限、不把区间甩给客户。
+                  </p>
+                  <div className="grid grid-cols-[0.9fr_0.9fr_0.8fr_0.8fr_0.6fr_0.6fr_32px] gap-2 text-[11px] font-medium text-slate-500 dark:text-slate-400 px-1">
+                    <span>区域</span><span>票面</span><span>批次</span><span>座位</span><span>下限</span><span>上限</span><span />
+                  </div>
+                  {form.price_table.map((row, i) => (
+                    <div key={i} className="grid grid-cols-[0.9fr_0.9fr_0.8fr_0.8fr_0.6fr_0.6fr_32px] gap-2 items-center">
+                      <input className="input-ios w-full text-xs" list="item-profile-area-options" value={row.area}
+                        onChange={e => updatePriceRow(i, 'area', e.target.value)} placeholder="内场" />
+                      <input className="input-ios w-full text-xs" value={row.face} onChange={e => updatePriceRow(i, 'face', e.target.value)} placeholder="可空" />
+                      <select className="input-ios w-full text-xs" value={row.round} onChange={e => updatePriceRow(i, 'round', e.target.value)}>
+                        {ROUNDS.map(r => <option key={r}>{r}</option>)}
+                      </select>
+                      <select className="input-ios w-full text-xs" value={row.seat_type} onChange={e => updatePriceRow(i, 'seat_type', e.target.value)}>
+                        {SEATS.map(r => <option key={r}>{r}</option>)}
+                      </select>
+                      <input type="number" className="input-ios w-full text-xs" value={row.min} onChange={e => updatePriceRow(i, 'min', Number(e.target.value))} />
+                      <input type="number" className="input-ios w-full text-xs" value={row.max} onChange={e => updatePriceRow(i, 'max', Number(e.target.value))} />
+                      <button type="button" className="btn-ios-ghost btn-sm !px-1.5" onClick={() => removePriceRow(i)} title="删除"><X className="w-3.5 h-3.5" /></button>
+                    </div>
+                  ))}
+                  <button type="button" className="btn-ios-secondary btn-sm self-start" onClick={addPriceRow}><Plus className="w-3.5 h-3.5" /> 加一行</button>
+                </Card>
+
+                <Card title="代拍规则答案" icon={<CheckCircle2 className="w-4 h-4 text-emerald-500" />}
+                  extra={<span className="text-[11px] text-slate-400">AI 照这个口径说</span>}>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <RuleField label="一开退票" value={form.rule_answers?.refund_1} placeholder="一开规定时间内可免费退，只收帮抢服务费" onChange={v => update('rule_answers', { ...form.rule_answers, refund_1: v })} />
                     <RuleField label="二开退票" value={form.rule_answers?.refund_2} placeholder="二开退票扣约 30% 手续费，各场不同" onChange={v => update('rule_answers', { ...form.rule_answers, refund_2: v })} />
                     <RuleField label="三开退票" value={form.rule_answers?.refund_3} placeholder="三开完全不退，需收帮抢服务费加票面本金" onChange={v => update('rule_answers', { ...form.rule_answers, refund_3: v })} />
                     <RuleField label="成功率" value={form.rule_answers?.success_rate} placeholder="成功率约 80% 到 90%，不承诺百分百抢到" onChange={v => update('rule_answers', { ...form.rule_answers, success_rate: v })} />
-                    <RuleField label="报价性质" value={form.rule_answers?.price_nature} placeholder="这是帮您抢票的服务费，票面本金我做链接时一起放进去" onChange={v => update('rule_answers', { ...form.rule_answers, price_nature: v })} />
-                  </Section>
-                </>
-              ) : (
-                <Section title="绑定票务模板">
-                  <Field label="票务模板（绑定后不用靠标题猜艺人）">
-                    <select value={form.template_id} onChange={e => update('template_id', e.target.value)}>
-                      <option value="">不绑定（按标题自动识别）</option>
-                      {templates.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
-                    </select>
-                  </Field>
-                </Section>
-              )}
+                  </div>
+                  <RuleField label="报价性质" value={form.rule_answers?.price_nature} placeholder="这是帮您抢票的服务费，票面本金我做链接时一起放进去" onChange={v => update('rule_answers', { ...form.rule_answers, price_nature: v })} />
+                </Card>
+              </>
+            ) : (
+              <Card title="绑定票务模板" icon={<Link2 className="w-4 h-4 text-blue-500" />}>
+                <Field label="票务模板" hint="绑定后不用靠标题猜艺人">
+                  <select className="input-ios w-full text-xs" value={form.template_id} onChange={e => update('template_id', e.target.value)}>
+                    <option value="">不绑定（按标题自动识别）</option>
+                    {templates.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+                  </select>
+                </Field>
+              </Card>
+            )}
 
-              <div style={{ display: 'flex', gap: 8, marginTop: 20, paddingTop: 16, borderTop: '1px solid var(--border)' }}>
-                <button onClick={handleSave} disabled={saving || !permission?.can_edit}
-                  style={{ background: 'var(--primary)', color: '#fff' }}>
-                  <Save size={14} /> {saving ? '保存中…' : '保存档案'}
+            {/* 保存栏 */}
+            <Card tone="default">
+              <div className="flex items-center gap-3 flex-wrap">
+                <button className="btn-ios-primary btn-sm" onClick={handleSave} disabled={saving || !permission?.can_edit}>
+                  <Save className="w-3.5 h-3.5" /> {saving ? '保存中…' : '保存档案'}
                 </button>
-                {dirty && <span style={{ fontSize: 12, color: '#d97706', alignSelf: 'center' }}>有未保存的修改</span>}
-                {permission?.can_edit === false && <span style={{ fontSize: 12, color: '#dc2626', alignSelf: 'center' }}>你没有编辑权限</span>}
+                {dirty && <span className="text-xs text-amber-600 dark:text-amber-400">有未保存的修改</span>}
+                {permission?.can_edit === false && <span className="text-xs text-red-500">你没有编辑权限</span>}
               </div>
-            </>
-          )}
-        </div>
+            </Card>
+          </div>
+        )}
       </div>
 
       {deleteTarget && (
@@ -426,7 +576,7 @@ export function ItemProfiles() {
 
       {previewOpen && (
         <Modal title="AI 将收到什么" onClose={() => setPreviewOpen(false)}>
-          <pre style={{ whiteSpace: 'pre-wrap', fontSize: 13, lineHeight: 1.7, background: 'var(--bg-secondary)', padding: 16, borderRadius: 6 }}>
+          <pre className="whitespace-pre-wrap text-xs leading-relaxed bg-slate-50 dark:bg-slate-900 rounded-lg p-4 text-slate-700 dark:text-slate-200">
             {previewText}
           </pre>
         </Modal>
@@ -434,16 +584,18 @@ export function ItemProfiles() {
 
       {permOpen && permission && (
         <Modal title="商品档案编辑权限" onClose={() => setPermOpen(false)}>
-          <p style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
             不勾选任何人 = 所有登录用户都能改（当前状态）。勾选后只有名单内用户能改。
           </p>
-          {permission.users.map(u => (
-            <label key={u.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 0', cursor: 'pointer' }}>
-              <input type="checkbox" checked={permission.editable_user_ids.includes(u.id)} onChange={() => togglePerm(u.id)} />
-              <span>{u.username || `用户 ${u.id}`}</span>
-              <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{u.role}</span>
-            </label>
-          ))}
+          <div className="space-y-1">
+            {permission.users.map(u => (
+              <label key={u.id} className="flex items-center gap-3 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-700/30">
+                <input type="checkbox" className="checkbox-ios" checked={permission.editable_user_ids.includes(u.id)} onChange={() => togglePerm(u.id)} />
+                <span className="text-sm text-slate-700 dark:text-slate-200">{u.username || `用户 ${u.id}`}</span>
+                <span className="text-[11px] text-slate-400 ml-auto">{u.role}</span>
+              </label>
+            ))}
+          </div>
         </Modal>
       )}
 
@@ -461,7 +613,7 @@ export function ItemProfiles() {
   )
 }
 
-/** 商品多选弹窗：一个商品只能属于一份档案，已被别家占用的禁用 */
+/** 商品多选弹窗：卡片网格，已被别档占用的禁用 */
 function TargetPicker({ options, profiles, currentProfileId, initial, onConfirm, onClose }: {
   options: ItemOption[]
   profiles: ItemProfile[]
@@ -500,98 +652,76 @@ function TargetPicker({ options, profiles, currentProfileId, initial, onConfirm,
     onConfirm(targets)
   }
   return (
-    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }} onClick={onClose}>
-      <div style={{ background: 'var(--bg-primary)', borderRadius: 10, padding: 24, width: 'min(720px, 92vw)', maxHeight: '85vh', display: 'flex', flexDirection: 'column' }} onClick={e => e.stopPropagation()}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-          <h2 style={{ fontSize: 16, margin: 0 }}>勾选关联商品（可多选）</h2>
-          <button onClick={onClose}><X size={16} /></button>
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="bg-white dark:bg-slate-800 rounded-xl shadow-2xl w-full max-w-3xl max-h-[85vh] flex flex-col"
+        onClick={e => e.stopPropagation()}>
+        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-700">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">勾选关联商品（可多选）</h2>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+              已选 {picked.size} 个 · 灰色卡片已被其它档案占用，需先到那份档案里移除
+            </p>
+          </div>
+          <button className="modal-close" onClick={onClose}><X className="w-4 h-4" /></button>
         </div>
-        <p style={{ fontSize: 12, color: 'var(--text-secondary)', margin: '0 0 10px' }}>
-          已选 {picked.size} 个。灰色项已被其它档案占用，需先到那份档案里移除。
-        </p>
-        <input value={search} onChange={e => setSearch(e.target.value)} placeholder="搜商品标题 / ID / 账号"
-          style={{ padding: '8px 10px', marginBottom: 8, boxSizing: 'border-box' }} />
-        <div style={{ flex: 1, overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 6 }}>
+        <div className="px-6 py-3 border-b border-slate-100 dark:border-slate-700/50">
+          <div className="relative">
+            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input autoFocus value={search} onChange={e => setSearch(e.target.value)}
+              placeholder="搜商品标题 / ID / 账号"
+              className="input-ios w-full text-xs pl-9" />
+          </div>
+        </div>
+        <div className="modal-body grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           {list.map(o => {
             const key = `${o.account_id}|${o.item_id}`
             const owner = ownerMap.get(key)
+            const active = picked.has(key)
             return (
-              <label key={key} onClick={() => toggle(key)} style={{
-                display: 'flex', alignItems: 'center', gap: 10, padding: '8px 10px', cursor: owner ? 'not-allowed' : 'pointer',
-                opacity: owner ? 0.45 : 1, borderBottom: '1px solid var(--border)',
-              }}>
-                <input type="checkbox" checked={picked.has(key)} disabled={!!owner} onChange={() => {}} />
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{o.title || '（无标题）'}</div>
-                  <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{o.account_name} · {o.item_id}</div>
+              <button type="button" key={key} onClick={() => toggle(key)} disabled={!!owner}
+                className={`text-left rounded-lg border p-3 transition-all ${
+                  owner
+                    ? 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/30 opacity-50 cursor-not-allowed'
+                    : active
+                      ? 'border-blue-400 dark:border-blue-500 bg-blue-50/70 dark:bg-blue-900/20 shadow-sm'
+                      : 'border-slate-200 dark:border-slate-700 hover:border-blue-300 dark:hover:border-blue-700 hover:bg-slate-50 dark:hover:bg-slate-700/30'
+                }`}>
+                <div className="flex items-start gap-2.5">
+                  <span className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 ${
+                    active ? 'bg-blue-500 border-blue-500 text-white' : 'border-slate-300 dark:border-slate-600'
+                  }`}>
+                    {active && <Check className="w-3 h-3" />}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-medium text-slate-800 dark:text-slate-100 truncate">{o.title || '（无标题）'}</div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 truncate">{o.account_name} · {o.item_id}</div>
+                    {owner && <div className="text-[10px] text-red-500 mt-1">已在「{owner}」</div>}
+                  </div>
                 </div>
-                {owner && <span style={{ fontSize: 11, color: '#dc2626' }}>已在「{owner}」</span>}
-                {picked.has(key) && !owner && <Check size={14} color="var(--primary)" />}
-              </label>
+              </button>
             )
           })}
-          {!list.length && <div style={{ padding: 16, color: 'var(--text-secondary)', fontSize: 13 }}>没有匹配商品</div>}
+          {!list.length && <div className="col-span-2 text-xs text-slate-400 py-12 text-center">没有匹配商品</div>}
         </div>
-        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 14 }}>
-          <button onClick={onClose}>取消</button>
-          <button onClick={confirm} style={{ background: 'var(--primary)', color: '#fff' }}>
-            <Check size={14} /> 确定（{picked.size}）
-          </button>
+        <div className="modal-footer">
+          <button className="btn-ios-secondary btn-sm" onClick={onClose}>取消</button>
+          <button className="btn-ios-primary btn-sm" onClick={confirm}><Check className="w-3.5 h-3.5" /> 确定（{picked.size}）</button>
         </div>
       </div>
     </div>
   )
 }
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <div style={{ marginTop: 20 }}>
-      <h3 style={{ fontSize: 14, fontWeight: 500, margin: '0 0 10px', paddingBottom: 6, borderBottom: '1px solid var(--border)' }}>{title}</h3>
-      {children}
-    </div>
-  )
-}
-
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div style={{ marginBottom: 12 }}>
-      <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 4 }}>{label}</div>
-      {children}
-    </div>
-  )
-}
-
-function RuleField({ label, value, placeholder, onChange }: { label: string; value?: string; placeholder?: string; onChange: (v: string) => void }) {
-  return (
-    <div style={{ marginBottom: 10 }}>
-      <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 4 }}>{label}</div>
-      <textarea value={value || ''} onChange={e => onChange(e.target.value)} placeholder={placeholder} rows={2} />
-    </div>
-  )
-}
-
-function TypeCard({ active, onClick, title, desc }: { active: boolean; onClick: () => void; title: string; desc: string }) {
-  return (
-    <div onClick={onClick} style={{ flex: 1, padding: 12, borderRadius: 8, cursor: 'pointer',
-      border: `1px solid ${active ? 'var(--primary)' : 'var(--border)'}`,
-      background: active ? 'var(--primary-bg)' : 'transparent' }}>
-      <div style={{ fontSize: 13, fontWeight: 500 }}>{title}</div>
-      <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 4 }}>{desc}</div>
-    </div>
-  )
-}
-
 function Modal({ title, children, onClose }: { title: string; children: React.ReactNode; onClose: () => void }) {
   return (
-    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}
-      onClick={onClose}>
-      <div style={{ background: 'var(--bg-primary)', borderRadius: 10, padding: 24, width: 'min(640px, 90vw)', maxHeight: '85vh', overflowY: 'auto' }}
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="bg-white dark:bg-slate-800 rounded-xl shadow-2xl w-full max-w-2xl max-h-[85vh] flex flex-col"
         onClick={e => e.stopPropagation()}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-          <h2 style={{ fontSize: 16, margin: 0 }}>{title}</h2>
-          <button onClick={onClose}><X size={16} /></button>
+        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-700">
+          <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">{title}</h2>
+          <button className="modal-close" onClick={onClose}><X className="w-4 h-4" /></button>
         </div>
-        {children}
+        <div className="modal-body">{children}</div>
       </div>
     </div>
   )

@@ -23,7 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_current_active_user, get_db_session
 from common.models import ItemProfile, SystemSetting, User, XYAccount
 from common.schemas.common import ApiResponse
-from common.services.item_profile_service import normalize_targets
+from common.services.item_profile_service import normalize_face_values, normalize_targets
 
 router = APIRouter(prefix="/item-profiles")
 
@@ -68,7 +68,7 @@ def _data(p: ItemProfile) -> dict:
         "artist": p.artist or "",
         "venue": p.venue or "",
         "show_dates": _json_list(p.show_dates),
-        "face_values": p.face_values or [],
+        "face_values": normalize_face_values(p.face_values),
         "seat_notes": p.seat_notes or "",
         "area_notes": p.area_notes or "",
         "extra_notes": p.extra_notes or "",
@@ -124,7 +124,10 @@ def _normalize_payload(payload: ProfileRequest) -> dict:
         val = data.get(key)
         if isinstance(val, str):
             data[key] = [x.strip() for x in val.replace("，", ",").split(",") if x.strip()]
+    # 票面清单：资料库语义，标注每个票面属于内场还是看台
+    data["face_values"] = normalize_face_values(data.get("face_values"))
     # 代拍价目表：确保数值字段是数字、范围合法（min<=max）
+    # area 是主定价维度（内场/看台/SVIP…），face 是少数按票面定价时的辅助维度，两者都可留空
     table = []
     for row in data.get("price_table") or []:
         if not isinstance(row, dict):
@@ -137,6 +140,7 @@ def _normalize_payload(payload: ProfileRequest) -> dict:
         if mx < mn:
             mn, mx = mx, mn
         table.append({
+            "area": str(row.get("area") or "").strip(),
             "face": str(row.get("face") or "").strip(),
             "round": str(row.get("round") or "").strip(),
             "seat_type": str(row.get("seat_type") or "").strip(),
@@ -369,11 +373,15 @@ async def delete_profile(
 
 @router.get("/csv-template")
 async def csv_template():
-    """下载代拍价目表导入模板。"""
+    """下载代拍价目表导入模板。
+
+    area 是主定价维度（内场/看台），face 只有少数按票面定价的演出才填。
+    """
     content = (
-        "account_id,item_id,face,round,seat_type,min,max\n"
-        "2207900297890,1104839433994,980,一开,单机,150,200\n"
-        "2207900297890,1104839433994,980,二开,三连,300,400\n"
+        "account_id,item_id,area,face,round,seat_type,min,max\n"
+        "2207900297890,1104839433994,内场,,一开,单机,150,200\n"
+        "2207900297890,1104839433994,看台,,一开,单机,80,120\n"
+        "2207900297890,1104839433994,,980,一开,三连,300,400\n"
     )
     return PlainTextResponse(
         content="\ufeff" + content,
@@ -388,7 +396,10 @@ async def batch_import_csv(
     current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db_session),
 ):
-    """批量导入代拍价目表。CSV 列：account_id,item_id,face,round,seat_type,min,max,business_type"""
+    """批量导入代拍价目表。CSV 列：account_id,item_id,area,face,round,seat_type,min,max
+
+    area 可留空（改按票面定价的演出只填 face）；face 同理可留空。
+    """
     if not await _may_edit(db, current_user):
         return ApiResponse(success=False, message="你没有编辑商品档案的权限")
     raw = (await file.read()).decode("utf-8-sig", errors="replace")
@@ -403,6 +414,7 @@ async def batch_import_csv(
             if not acc or not item:
                 raise ValueError("缺 account_id 或 item_id")
             grouped.setdefault((acc, item), []).append({
+                "area": (row.get("area") or "").strip(),
                 "face": (row.get("face") or "").strip(),
                 "round": (row.get("round") or "").strip(),
                 "seat_type": (row.get("seat_type") or "").strip(),

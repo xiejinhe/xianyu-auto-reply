@@ -7,6 +7,12 @@ export interface ProfileTarget {
   item_id: string
 }
 
+/** 票面资料库：标注每个票面属于内场还是看台，让 AI 听懂客户说的数字 */
+export interface FaceValue {
+  value: string
+  area: string
+}
+
 export interface ItemProfile {
   id?: number
   name: string
@@ -18,7 +24,7 @@ export interface ItemProfile {
   artist: string
   venue: string
   show_dates: string[]
-  face_values: any[]
+  face_values: FaceValue[]
   seat_notes: string
   area_notes: string
   extra_notes: string
@@ -27,7 +33,9 @@ export interface ItemProfile {
   enabled: boolean
 }
 
+/** 代拍价目表一行：area 是主维度（内场/看台），face 只在少数按票面定价时填 */
 export interface PriceRow {
+  area: string
   face: string
   round: string
   seat_type: string
@@ -50,6 +58,22 @@ interface ApiResult<T> {
   success: boolean
   message?: string
   data?: T
+}
+
+/** 容错：旧档案的 face_values 可能是 [980] / ["980"] / [{value,area}] 混写 */
+export function normalizeFaceValues(raw: any): FaceValue[] {
+  if (!Array.isArray(raw)) return []
+  const out: FaceValue[] = []
+  raw.forEach((row: any) => {
+    if (row && typeof row === 'object') {
+      const value = String(row.value ?? row.face ?? '').trim()
+      if (value) out.push({ value, area: String(row.area ?? '').trim() })
+    } else {
+      const value = String(row ?? '').trim()
+      if (value) out.push({ value, area: '' })
+    }
+  })
+  return out
 }
 
 export const emptyProfile = (accountId = '', itemId = ''): ItemProfile => ({
