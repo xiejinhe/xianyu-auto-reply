@@ -1,17 +1,23 @@
-"""全局 AI 配置：Key、模型和总规则只存一份，所有账号共用。
+"""全局 AI 配置：Key、模型、主规则书只存一份，所有账号共用。
 
 存 xy_system_settings 表。账号侧只保留：AI 总开关、介入档位、
-本账号补充规则、回复时间段。账号老配置里的 Key 只在全局没配时兜底，
-避免升级后老账号突然不能用。
+本账号微调（和主规则不一样的那几条）、补充规则、回复时间段。
+账号老配置里的 Key / 整本规则书只在全局没配时兜底，避免升级后老账号突然不能用。
 """
 from __future__ import annotations
 
+import json
 from typing import Any, Dict, List
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from common.models.system_setting import SystemSetting
+from common.services.ai_playbook import (
+    default_playbook,
+    is_blank_playbook,
+    normalize_playbook,
+)
 
 GLOBAL_AI_KEY = "ai.global_api_key"
 GLOBAL_AI_PROVIDER = "ai.global_provider_type"
@@ -20,6 +26,7 @@ GLOBAL_AI_MODEL = "ai.global_model_name"
 GLOBAL_AI_RULES = "ai.global_rules"
 GLOBAL_AI_RULES_FILE = "ai.global_rules_filename"
 GLOBAL_AI_ENABLED = "ai.global_enabled"
+GLOBAL_AI_PLAYBOOK = "ai.global_playbook"
 
 GLOBAL_AI_SETTING_KEYS: tuple[str, ...] = (
     GLOBAL_AI_KEY,
@@ -29,6 +36,7 @@ GLOBAL_AI_SETTING_KEYS: tuple[str, ...] = (
     GLOBAL_AI_RULES,
     GLOBAL_AI_RULES_FILE,
     GLOBAL_AI_ENABLED,
+    GLOBAL_AI_PLAYBOOK,
 )
 
 GLOBAL_AI_DEFAULT_SETTINGS: Dict[str, tuple[str, str]] = {
@@ -37,8 +45,9 @@ GLOBAL_AI_DEFAULT_SETTINGS: Dict[str, tuple[str, str]] = {
     GLOBAL_AI_BASE_URL: ("https://api.deepseek.com/v1", "全局 AI 接口地址（OpenAI 兼容）"),
     GLOBAL_AI_MODEL: ("deepseek-chat", "全局 AI 模型名"),
     GLOBAL_AI_KEY: ("", "全局 AI Key（只走专用接口读写，不在系统设置列表里显示）"),
-    GLOBAL_AI_RULES: ("", "全局 AI 总规则：票面常识、话术底线等，所有账号共用"),
+    GLOBAL_AI_RULES: ("", "全局补充说明：票面常识、话术底线等自由文本，所有账号共用"),
     GLOBAL_AI_RULES_FILE: ("", "全局规则来源文件名（上传 Word 后自动记录）"),
+    GLOBAL_AI_PLAYBOOK: ("", "全局主规则书 JSON（身份、语气、行为准则），所有账号共用"),
 }
 
 
@@ -67,8 +76,87 @@ def mask_key(key: str) -> str:
     return key[:6] + "****" + key[-4:]
 
 
+def load_global_playbook(global_settings: Dict[str, Any]) -> Dict[str, Any]:
+    """把全局主规则书 JSON 读成结构；没配过就返回空字典。"""
+    raw = (global_settings or {}).get(GLOBAL_AI_PLAYBOOK)
+    if isinstance(raw, dict):
+        return normalize_playbook(raw) if raw else {}
+    text = str(raw or "").strip()
+    if not text:
+        return {}
+    try:
+        data = json.loads(text)
+    except Exception:
+        return {}
+    return normalize_playbook(data) if isinstance(data, dict) else {}
+
+
+def _override_of(account_settings: Dict[str, Any]) -> Any:
+    """账号微调；没存过微调的老账号把整本旧规则书当微调，行为不变。"""
+    if "ai_playbook_override" in (account_settings or {}):
+        return account_settings.get("ai_playbook_override")
+    return (account_settings or {}).get("ai_playbook")
+
+
+def merge_playbook(global_pb: Any, override: Any) -> Dict[str, Any]:
+    """全局主规则书 + 账号微调 = 这个号真正用的规则书。
+
+    override 里没写的字段一律继承全局；写了的才覆盖。
+    """
+    base = normalize_playbook(global_pb) if not is_blank_playbook(global_pb) else default_playbook()
+    ov = override if isinstance(override, dict) else {}
+    if not ov:
+        return base
+
+    merged: Dict[str, Any] = dict(base)
+    for key in ("identity", "style"):
+        value = str(ov.get(key) or "").strip()
+        if value:
+            merged[key] = value
+    if ov.get("max_chars") not in (None, ""):
+        merged["max_chars"] = ov.get("max_chars")
+
+    if isinstance(ov.get("editable"), dict):
+        editable = dict(base["editable"])
+        for key, item in ov["editable"].items():
+            if key in editable and isinstance(item, dict):
+                editable[key] = item
+        merged["editable"] = editable
+
+    for key in ("extra_rules", "banned_phrases"):
+        if key in ov:
+            merged[key] = ov.get(key) or []
+
+    return normalize_playbook(merged)
+
+
+def diff_playbook(global_pb: Any, candidate: Any) -> Dict[str, Any]:
+    """从编辑后的完整规则书里挑出和主规则不一样的部分，只存这些。"""
+    base = merge_playbook(global_pb, {})
+    curr = normalize_playbook(candidate)
+    out: Dict[str, Any] = {}
+    if curr["identity"] != base["identity"]:
+        out["identity"] = curr["identity"]
+    if curr["style"] != base["style"]:
+        out["style"] = curr["style"]
+    if curr["max_chars"] != base["max_chars"]:
+        out["max_chars"] = curr["max_chars"]
+
+    editable: Dict[str, Any] = {}
+    for key, item in curr["editable"].items():
+        if item != base["editable"].get(key):
+            editable[key] = item
+    if editable:
+        out["editable"] = editable
+
+    for key in ("extra_rules", "banned_phrases"):
+        if curr[key] != base[key]:
+            out[key] = curr[key]
+    return out
+
+
 def render_global_rules_block(text: str) -> str:
-    """把老板写的总规则拼成 prompt 区块；空规则不拼。"""
+    """把老板写的全局补充说明拼成 prompt 区块；空规则不拼。"""
     content = str(text or "").strip()
     if not content:
         return ""
@@ -81,7 +169,7 @@ def render_global_rules_block(text: str) -> str:
 def merge_global_into_settings(
     account_settings: Dict[str, Any], global_settings: Dict[str, str]
 ) -> Dict[str, Any]:
-    """全局 Key/模型优先；全局没配时回退账号自己的老配置。
+    """全局 Key/模型/主规则书优先；全局没配时回退账号自己的老配置。
 
     返回新字典，不改传入对象。
     """
@@ -109,16 +197,23 @@ def merge_global_into_settings(
     filename = str(global_settings.get(GLOBAL_AI_RULES_FILE) or "").strip()
     if filename:
         merged["global_rules_filename"] = filename
+
+    global_pb = load_global_playbook(global_settings)
+    merged["global_playbook"] = global_pb
+    if global_pb or not (account_settings or {}).get("ai_playbook"):
+        merged["ai_playbook"] = merge_playbook(global_pb, _override_of(account_settings))
     return merged
 
 
 def effective_rule_lines(settings: Dict[str, Any]) -> List[str]:
     """给前端展示：当前账号实际会吃到哪几层规则。"""
     lines: List[str] = []
-    if settings.get("global_rules"):
-        lines.append("全局规则（共用）")
-    if settings.get("ai_playbook"):
-        lines.append("账号规则书")
+    if settings.get("global_playbook") or settings.get("global_rules"):
+        lines.append("总控主规则（共用）")
+    if settings.get("ai_playbook_override"):
+        lines.append("本账号微调")
+    elif settings.get("ai_playbook"):
+        lines.append("本账号旧规则书")
     if settings.get("ai_account_notes"):
         lines.append("本账号补充规则")
     return lines

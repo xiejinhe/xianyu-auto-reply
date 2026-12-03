@@ -167,9 +167,14 @@ export function AIPlaybook() {
 
   const handleReset = () => {
     if (!data) return
-    setPlaybook(buildDefaultPlaybook(data.catalog))
+    const globalPb = data.global_playbook as Playbook
+    setPlaybook(
+      globalPb && Object.keys(globalPb).length
+        ? globalPb
+        : buildDefaultPlaybook(data.catalog),
+    )
     setDirty(true)
-    addToast('已填回程序默认设定，记得保存', 'success')
+    addToast('已按总控主规则填回，保存后这个号就完全跟随总控', 'success')
   }
 
   const send = async () => {
@@ -230,9 +235,20 @@ export function AIPlaybook() {
   return (
     <div className="space-y-4">
       <div className="rounded-lg border border-blue-200 dark:border-blue-900/50 bg-blue-50/70 dark:bg-blue-950/20 px-3 py-2 text-xs text-blue-800 dark:text-blue-200">
-        票面常识、话术底线这些所有账号共用的规则，请到{' '}
-        <a href="/ai-global" className="font-semibold underline">AI 总控</a>{' '}
-        里改一次；这里只调整当前账号自己的细节。
+        <div className="flex items-center justify-between gap-2">
+          <span>
+            下面看到的是「总控主规则 + 本账号微调」合成后的结果。你改的只会存成这个号不一样的那几条；{' '}
+            <strong className="font-medium">一条不改，就完全跟总控一样。</strong>
+          </span>
+          <span className="shrink-0 rounded-full border border-blue-300 dark:border-blue-700 px-2 py-0.5 text-[11px]">
+            {data?.configured ? '本账号有微调' : '完全继承总控'}
+          </span>
+        </div>
+        <div className="mt-1">
+          票面常识、行为准则这些所有账号共用的规则，请到{' '}
+          <a href="/ai-global" className="font-semibold underline">AI 总控</a>{' '}
+          里改一次；价格底线程序锁死，谁都改不了。
+        </div>
       </div>
       {/* 顶部 */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 dark:border-slate-700 dark:bg-slate-900">
@@ -241,9 +257,9 @@ export function AIPlaybook() {
             <Bot className="h-5 w-5" />
           </div>
           <div>
-            <div className="text-base font-semibold text-slate-900 dark:text-slate-100">AI 规则书</div>
+            <div className="text-base font-semibold text-slate-900 dark:text-slate-100">AI 规则书 · 本账号微调</div>
             <div className="text-xs text-slate-500 dark:text-slate-400">
-              它是什么人、怎么说话、什么不能说 —— 都由你定，改完保存就生效
+              继承总控主规则，只改这个号特别想要的不一样的地方
             </div>
           </div>
         </div>
@@ -285,7 +301,7 @@ export function AIPlaybook() {
             <div className="mb-2 flex items-center justify-between">
               <label className="input-label mb-0">它是谁</label>
               <button onClick={handleReset} className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-600">
-                <RotateCcw className="h-3 w-3" /> 恢复默认
+                <RotateCcw className="h-3 w-3" /> 跟随总控
               </button>
             </div>
             <textarea

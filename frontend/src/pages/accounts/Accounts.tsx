@@ -3956,12 +3956,14 @@ export function Accounts() {
                     </div>
                   )}
 
-                  {/* API配置 */}
-                  <div className="border-t border-slate-200 dark:border-slate-700 pt-4">
-                    <h3 className="text-sm font-medium text-slate-700 dark:text-slate-300 mb-3 flex items-center gap-2">
-                      <Bot className="w-4 h-4" />
-                      API配置
-                    </h3>
+                  {/* 单独指定 Key 属于高级选项，默认收起：一般只用 AI 总控那一份 */}
+                  <details className="border-t border-slate-200 dark:border-slate-700 pt-4">
+                    <summary className="cursor-pointer text-xs text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200">
+                      高级：这个账号单独指定 Key / 模型（一般不填，自动用 AI 总控的）
+                    </summary>
+                    <p className="text-xs text-slate-400 mt-2 mb-3">
+                      只有这个账号想用别的 Key 或别的模型时才展开填；留空就跟着总控走。
+                    </p>
                     <div className="space-y-3">
                       <div className="input-group">
                         <label className="input-label">服务商</label>
@@ -4126,7 +4128,7 @@ export function Accounts() {
                         )}
                       </button>
                     </div>
-                  </div>
+                  </details>
 
                   {/* 议价设置 */}
                   <div className="border-t border-slate-200 dark:border-slate-700 pt-4">

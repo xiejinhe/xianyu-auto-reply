@@ -30,6 +30,19 @@ interface Turn {
   suggested?: string
 }
 
+function buildDefaultPlaybook(catalog: GlobalAIConfig['catalog']) {
+  return {
+    identity: catalog.defaults.identity,
+    style: catalog.defaults.style,
+    max_chars: catalog.defaults.max_chars,
+    editable: Object.fromEntries(
+      catalog.editable.map((r) => [r.key, { enabled: r.default, text: r.text }]),
+    ),
+    extra_rules: [],
+    banned_phrases: [],
+  }
+}
+
 export function AIGlobal() {
   const { addToast } = useUIStore()
   const [cfg, setCfg] = useState<GlobalAIConfig | null>(null)
@@ -39,6 +52,8 @@ export function AIGlobal() {
   const [model, setModel] = useState('')
   const [apiKey, setApiKey] = useState('')
   const [rules, setRules] = useState('')
+  const [playbook, setPlaybook] = useState<Record<string, any> | null>(null)
+  const [catalog, setCatalog] = useState<GlobalAIConfig['catalog'] | null>(null)
   const [models, setModels] = useState<string[]>([])
   const [saving, setSaving] = useState(false)
   const [uploading, setUploading] = useState(false)
@@ -58,6 +73,12 @@ export function AIGlobal() {
         setBaseUrl(data.base_url)
         setModel(data.model_name)
         setRules(data.rules)
+        setCatalog(data.catalog)
+        setPlaybook(
+          data.playbook && Object.keys(data.playbook).length
+            ? data.playbook
+            : buildDefaultPlaybook(data.catalog),
+        )
       })
       .catch((err) => addToast({ type: 'error', message: err?.message || '读取失败' }))
   }, [addToast])
@@ -71,7 +92,7 @@ export function AIGlobal() {
     try {
       const message = await saveGlobalAI({
         enabled, provider_type: provider, base_url: baseUrl, model_name: model,
-        api_key: apiKey, rules,
+        api_key: apiKey, rules, playbook: playbook || {},
       })
       setApiKey('')
       const fresh = await getGlobalAI()
@@ -136,10 +157,10 @@ export function AIGlobal() {
       <div className="rounded-xl border border-blue-200 dark:border-blue-900/50 bg-blue-50/60 dark:bg-blue-950/20 p-4">
         <div className="flex items-center gap-2 text-blue-900 dark:text-blue-200">
           <Sparkles className="w-4 h-4" />
-          <h2 className="text-sm font-semibold">AI 总控 · 一份 Key，一套规则，所有账号共用</h2>
+          <h2 className="text-sm font-semibold">AI 总控 · 一个 Key，一本主规则书，所有账号共用</h2>
         </div>
         <p className="text-xs text-blue-800/80 dark:text-blue-300/80 mt-1.5 leading-relaxed">
-          在这里改一次，樱花飞舞、保证有票和以后新加的账号全都跟着变。账号页面只留开关、介入档位、补充规则和回复时间段。
+          在这里改一次，樱花飞舞、保证有票和以后新加的账号全都跟着变。账号那边只留开关、介入档位和几个跟总控不一样的小地方，留空就完全听这本主规则书。
           Key 和规则都存在项目里，换模型、换服务器不用重新教一遍。票面数字只是面值，售价永远只认票务系统算出来的那个数。
         </p>
       </div>
@@ -196,7 +217,7 @@ export function AIGlobal() {
         <section className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/40 p-5 space-y-3">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-2">
-              <FileText className="w-4 h-4 text-emerald-500" /> 全局总规则
+              <FileText className="w-4 h-4 text-emerald-500" /> 补充说明（Word / 自由文本）
             </h3>
             <span className="text-[11px] text-slate-400">{cfg?.rules_filename || (rules ? '页面录入' : '还没配置')}</span>
           </div>
@@ -232,10 +253,104 @@ export function AIGlobal() {
         </section>
       </div>
 
+      <section className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/40 p-5 space-y-3">
+        <div className="flex items-center gap-2">
+          <Bot className="w-4 h-4 text-emerald-500" />
+          <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">主规则书 · 所有账号默认继承</h3>
+        </div>
+        <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+          它是谁、怎么说话、行为准则，全在这一份定。账号那边看到的规则书只是「和这里不一样的那几条」微调，不改就完全跟你一样。
+          改完记得点上面的「保存全局配置」。
+        </p>
+        {playbook && catalog ? (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <div className="space-y-3">
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-slate-600 dark:text-slate-300">它是谁</label>
+                <textarea rows={3} value={playbook.identity || ''}
+                  onChange={(e) => setPlaybook({ ...playbook, identity: e.target.value })}
+                  className="input-ios w-full resize-y text-xs leading-relaxed" />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-slate-600 dark:text-slate-300">怎么说话</label>
+                <textarea rows={3} value={playbook.style || ''}
+                  onChange={(e) => setPlaybook({ ...playbook, style: e.target.value })}
+                  className="input-ios w-full resize-y text-xs leading-relaxed" />
+                <div className="flex flex-wrap gap-1.5">
+                  {catalog.style_presets.map((preset) => (
+                    <button key={preset.label} type="button"
+                      onClick={() => setPlaybook({ ...playbook, style: preset.text })}
+                      className="rounded-full border border-slate-200 dark:border-slate-600 px-2.5 py-1 text-[11px] text-slate-600 dark:text-slate-300 hover:border-emerald-400 dark:hover:border-emerald-600">
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-slate-600 dark:text-slate-300">每句话字数：{playbook.max_chars || 40}</label>
+                <input type="range" min={catalog.limits.min_chars} max={catalog.limits.max_chars}
+                  value={playbook.max_chars || 40}
+                  onChange={(e) => setPlaybook({ ...playbook, max_chars: Number(e.target.value) })}
+                  className="w-full" />
+              </div>
+            </div>
+            <div className="space-y-3">
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-slate-600 dark:text-slate-300">行为准则（点开可改这一条的说法）</label>
+                <div className="space-y-1">
+                  {catalog.editable.map((rule) => {
+                    const state = playbook.editable?.[rule.key] || { enabled: rule.default, text: rule.text }
+                    return (
+                      <details key={rule.key} className="rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5">
+                        <summary className="flex cursor-pointer items-center gap-2 text-xs text-slate-700 dark:text-slate-200">
+                          <input type="checkbox" checked={!!state.enabled}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={(e) => setPlaybook({
+                              ...playbook,
+                              editable: { ...playbook.editable, [rule.key]: { ...state, enabled: e.target.checked } },
+                            })} />
+                          {rule.label}
+                        </summary>
+                        <textarea rows={2} value={state.text || ''}
+                          onChange={(e) => setPlaybook({
+                            ...playbook,
+                            editable: { ...playbook.editable, [rule.key]: { ...state, text: e.target.value } },
+                          })}
+                          className="input-ios mt-2 w-full resize-y text-xs" />
+                      </details>
+                    )
+                  })}
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-slate-600 dark:text-slate-300">额外交代（一行一条）</label>
+                <textarea rows={3} value={(playbook.extra_rules || []).join('\n')}
+                  onChange={(e) => setPlaybook({
+                    ...playbook,
+                    extra_rules: e.target.value.split('\n').map((s) => s.trim()).filter(Boolean),
+                  })}
+                  className="input-ios w-full resize-y text-xs leading-relaxed" />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-slate-600 dark:text-slate-300">不许出现的词（逗号分隔）</label>
+                <input value={(playbook.banned_phrases || []).join('、')}
+                  onChange={(e) => setPlaybook({
+                    ...playbook,
+                    banned_phrases: e.target.value.split(/[,，、]/).map((s) => s.trim()).filter(Boolean),
+                  })}
+                  className="input-ios w-full text-xs" />
+              </div>
+            </div>
+          </div>
+        ) : (
+          <p className="text-xs text-slate-400">规则清单读取中…</p>
+        )}
+      </section>
+
       <section className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/40 p-5">
         <div className="flex items-center gap-2 mb-1">
           <Bot className="w-4 h-4 text-violet-500" />
-          <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">跟它聊，改全局规则</h3>
+          <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">跟它聊，改补充说明</h3>
         </div>
         <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
           用大白话提要求，AI 会给出一份改好的规则。点「采纳为规则」填到上面，保存后所有账号一起生效。

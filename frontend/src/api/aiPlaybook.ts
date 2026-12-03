@@ -49,11 +49,15 @@ export interface PlaybookResponse {
   account_id: string
   nickname: string
   playbook: Playbook
+  global_playbook: Playbook | Record<string, never>
+  override: Record<string, any>
   configured: boolean
   catalog: RuleCatalog
   ai_ready: boolean
   model_name: string
   chat_mode: string
+  global_rules: string
+  account_notes: string
 }
 
 export interface PromptSection {

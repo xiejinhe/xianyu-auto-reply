@@ -11,6 +11,13 @@ export interface GlobalAIConfig {
   has_api_key: boolean
   rules: string
   rules_filename: string
+  playbook: Record<string, any>
+  catalog: {
+    editable: Array<{ key: string; label: string; text: string; default: boolean }>
+    style_presets: Array<{ label: string; text: string }>
+    limits: Record<string, number>
+    defaults: { identity: string; style: string; max_chars: number }
+  }
 }
 
 interface ApiResult<T> {
@@ -32,6 +39,7 @@ export async function saveGlobalAI(payload: {
   model_name: string
   api_key: string
   rules: string
+  playbook: Record<string, any>
 }): Promise<string> {
   const r = await put<ApiResult<null>>(PREFIX, payload)
   if (!r.success) throw new Error(r.message || '保存失败')

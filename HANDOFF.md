@@ -1,0 +1,382 @@
+# 闲鱼自动回复 + 票务查价 · 工作交接
+
+> 交接时间：2026-12-03 14:45
+> 交接原因：换 WorkBuddy 账号，新账号没有旧的会话记忆
+> 接手顺序：先读本文 → 再读 `.workbuddy/memory/MEMORY.md` → 需要细节再看 `.workbuddy/memory/2026-12-03.md`
+
+---
+
+## 0. 一句话现状
+
+两套系统都在本机跑着：闲鱼自动回复（Python）负责收消息、发回复，票务查价（Node）负责算价。
+**当前这一轮「AI 主规则书搬到总控」的代码已经改完、编译通过，但服务停着、接口没实测、代码没提交。**
+接手后第一件事是：起服务 → 按第 10 节验证 → 提交。
+
+---
+
+## 1. 接手后按这个顺序做
+
+1. 确认基础服务在跑：MySQL 3306、Redis 6379、Mongo 27017。
+2. 起两个 Python 服务（8089、8090），命令见第 3 节。
+3. 确认票务 4000、闲鱼前端 9000 还在（当前在跑）。
+4. 按第 10 节的 6 步验证这一轮改动。
+5. 验证通过后提交两个仓库的 dev 分支。
+6. 把验证结果补写进 `.workbuddy/memory/2026-12-03.md`。
+
+---
+
+## 2. 系统全貌
+
+```
+闲鱼买家发消息
+   ↓  websocket 8090（登录的闲鱼账号）
+ticket_price_bridge.py
+   ↓  拉 /api/templates 选模板 → 调票务 /api/ask
+票务 4000（Node）算价、加价
+   ↓  返回 reply / quote / level / knowledge
+闲鱼侧 AI 润色（DeepSeek，只改说法不改价）
+   ↓  价格闸门 guard_ticket_reply() 复核
+发回买家
+```
+
+- 闲鱼仓库：`D:/develop/Code/xianyu-auto-reply`（dev 分支）
+- 票务仓库：`D:/develop/Code/wx-cli-ticket`（dev 分支）
+- 两个仓库都已建 `dev`，所有改动提交到 `dev`。
+
+---
+
+## 3. 服务与端口
+
+| 端口 | 服务 | 启动命令（在对应目录下） |
+|---|---|---|
+| 3306 | MySQL | 系统服务，常驻 |
+| 6379 | Redis | 系统服务，常驻 |
+| 27017 | MongoDB | `mongod --dbpath D:/develop/Code/wx-cli-ticket/data/db` |
+| 4000 | 票务后端 + 前端静态 | `cd D:/develop/Code/wx-cli-ticket && node server/src/index.js` |
+| 5173 | 票务前端 dev（可选） | `cd D:/develop/Code/wx-cli-ticket/client && npm run dev` |
+| 8089 | 闲鱼后台 API | `cd D:/develop/Code/xianyu-auto-reply/backend-web && <PY> -u main.py` |
+| 8090 | 闲鱼 websocket | `cd D:/develop/Code/xianyu-auto-reply/websocket && <PY> -u main.py` |
+| 8091 | 闲鱼 scheduler（可选） | `cd D:/develop/Code/xianyu-auto-reply/scheduler && <PY> -u main.py` |
+| 9000 | 闲鱼前端 preview | `cd D:/develop/Code/xianyu-auto-reply/frontend && npx vite preview --port 9000` |
+
+`<PY>` 统一用：
+
+```
+C:/Users/sg183/AppData/Local/Programs/Python/Python313/python.exe
+```
+
+后台登录：`admin / 123456`。
+
+---
+
+## 4. 起服务铁律（都是踩过的坑）
+
+1. **Mongo 必须指对 dbpath**：`D:/develop/Code/wx-cli-ticket/data/db`。用默认目录会连到一个空库，票务模板显示 0 个。
+2. **4000 起不来先查端口**：多半是旧进程没退，`EADDRINUSE`。先 kill 占用 4000 的进程再起。
+3. **Python 必须用上面那个完整路径**，直接敲 `python` 可能指向别的版本或不存在。
+4. **改了票务前端必须重建**：`cd D:/develop/Code/wx-cli-ticket/client && npm run build`，然后浏览器强刷。
+5. **改了闲鱼前端必须重建**：`cd D:/develop/Code/xianyu-auto-reply/frontend && npx tsc --noEmit && npx vite build --emptyOutDir false`。不要让它清空 dist（有历史构建产物），所以带 `--emptyOutDir false`。
+6. 后台密码试错太多会把 admin 锁住，解锁 SQL：
+   ```sql
+   update xy_users set login_fail_count=0, login_locked_until=NULL where username='admin';
+   ```
+7. 停服务后重启，要等 2-3 秒端口释放；刚停就起会失败。
+
+---
+
+## 5. 关键目录与文件
+
+### 闲鱼 `D:/develop/Code/xianyu-auto-reply`
+
+| 文件 | 作用 |
+|---|---|
+| `websocket/app/services/xianyu/xianyu_async.py` | 闲鱼消息主流程、订单检测、成交钩子 |
+| `websocket/app/services/xianyu/auto_reply_service.py` | 自动回复、票务桥真发、AI 润色入口 |
+| `websocket/app/services/xianyu/ai_reply_engine.py` | AI 提示词拼装（`compose_system_prompt`）、调模型 |
+| `websocket/app/services/xianyu/ticket_price_bridge.py` | 闲鱼 → 票务 `/api/ask`，自动选模板 |
+| `common/services/ai_playbook.py` | 规则书结构、底线规则、`render_ticket_quote` |
+| `common/services/global_ai.py` | **本轮重点**：全局 Key/主规则书、合并、diff |
+| `common/services/qq_notifier.py` | QQ 成交通知（OneBot11 / NapCat） |
+| `backend-web/app/api/routes/ai_global.py` | AI 总控接口 |
+| `backend-web/app/api/routes/ai_playbook.py` | 规则书接口（本轮改成"继承 + 微调"） |
+| `backend-web/app/api/routes/ticket_bridge.py` | 问价台后端接口 |
+| `frontend/src/pages/aiGlobal/AIGlobal.tsx` | AI 总控页面（本轮加了主规则书编辑） |
+| `frontend/src/pages/aiPlaybook/AIPlaybook.tsx` | AI 规则书页面（本轮改成账号微调） |
+| `frontend/src/pages/ticketBridge/TicketBridge.tsx` | 闲鱼问价台页面 |
+| `frontend/src/pages/accounts/Accounts.tsx` | 账号管理、AI 设置弹窗（本轮折叠了 API 配置） |
+
+### 票务 `D:/develop/Code/wx-cli-ticket`
+
+| 文件 | 作用 |
+|---|---|
+| `server/src/ask.js` | 查价主逻辑、候选筛选、`buildReply`、票面清单模式 |
+| `server/src/facts.js` | 从问题里抽日期、票面、票档、区域 |
+| `server/src/quotesByDate.js` | 按日期聚合各票档最低靠谱报价 |
+| `server/src/tierCatalog.js` | 票档常识（票面/区域/票档） |
+| `server/src/shows.js` | 场次识别，过滤别的艺人 |
+| `server/src/parse.js` | 群消息解析、`sanitizeForPrice` 清洗脏价 |
+| `server/src/routes.js` | `/api/ask`、`/api/templates` 等路由 |
+
+---
+
+## 6. 业务规则（老板红线，不能改）
+
+1. **群里价格 = 拿货价，绝不能直接发客户，必须加价。**
+2. 加价唯一入口：
+   - 全局：票务「客服问答 → 报价规则」，`percent / minMargin / extra=200`
+   - 模板级：`template.markup`，替代全局，不叠加
+   - 闲鱼侧没有加价代码，别去那边找。
+3. **自有票优先**：`ownedTickets` 命中直接报 `salePrice`（markup=0）；sold 或票档不符才回落群票。
+4. **客户报了什么日期，就按那个日期报**；对不上宁可说没有，绝不拿别天/别档的价糊弄。
+5. 票面数字（1688/988/788/980/680）是**面值不是售价**；内场/看台/VIP/SVIP 是区域或票档。
+6. 不承诺"保证有票/百分百真票/绝对能进场"，不承诺发货时间。
+7. 只接待客户，不做发货/售后功能。
+8. 测试阶段真发只允许：樱花飞舞（1620778109）→ 保证有票（2207900297890），单向，避免死循环。别对真实客户压测。
+
+---
+
+## 7. AI 架构（本轮改动核心）
+
+### 三层，从上到下
+
+```
+AI 总控（全局一份）
+  ├─ Key / 服务商 / 模型
+  ├─ 主规则书：身份、语气、字数、行为准则、额外要求、禁词
+  └─ 补充说明：票面常识、话术底线等自由文本（Word 上传或页面录入）
+
+AI 规则书（按账号，可留空）
+  └─ 只存「和总控主规则不一样的那几条」= ai_playbook_override
+
+账号 AI 设置（按账号）
+  ├─ AI 开不开
+  ├─ 介入档位：off / quote_only / quote_guide / full
+  ├─ 本账号补充规则 ai_account_notes
+  ├─ 回复时间段
+  └─ 高级（默认收起）：单独指定 Key / 模型
+```
+
+### 存储位置
+
+- 全局：`xy_system_settings` 表，键前缀 `ai.global_*`
+  - `ai.global_api_key` / `ai.global_provider_type` / `ai.global_base_url` / `ai.global_model_name`
+  - `ai.global_rules`（补充说明纯文本）/ `ai.global_rules_filename`
+  - `ai.global_enabled`
+  - `ai.global_playbook`（**本轮新增**，主规则书 JSON）
+- 账号：`xy_accounts.metadata_json.ai_reply_settings`
+  - `ai_playbook_override`（**本轮新增**，只存微调差异）
+  - `ai_playbook`（老字段，兼容用：没存过 override 的老账号，把它整本当微调，行为不变）
+  - `ai_account_notes` / `ai_chat_mode` / `ai_enabled` / `ai_time_range_*`
+
+### 合并顺序（必须保持一致）
+
+`common/services/global_ai.py`：
+
+```
+merge_global_into_settings(账号设置, 全局设置)
+  → 全局 Key/模型优先，全局没配才回退账号老配置
+  → merged["global_playbook"] = 全局主规则书
+  → merged["ai_playbook"] = merge_playbook(全局主规则书, 账号 override)
+```
+
+`ai_reply_engine.compose_system_prompt()` 拼 prompt 顺序：
+
+```
+全局规则块（补充说明）
+→ render_playbook(合并后的 ai_playbook)
+→ 本账号补充规则
+→ 本次报价（唯一价格来源）
+→ 介入档位规则
+```
+
+### 规则书保存逻辑（本轮改了）
+
+- 前端提交的是"编辑后的完整规则书"。
+- 后端 `diff_playbook(全局主规则书, 提交的)` 只把不一样的部分写进 `ai_playbook_override`，并 `pop("ai_playbook")`。
+- 结果：账号页看到的是合成后的完整值，但库里只存差异；"跟随总控"按钮会把完整值填回全局值，保存后 diff 为空 = 清空微调。
+
+### 价格锁死链路（不能动）
+
+1. 价格只来自票务 `/api/ask` 返回的 `quote`。
+2. `render_ticket_quote()` 明确告诉 AI：参考话术只供理解，必须用自己的话重写，数字/票面/日期/位置一字不能改。
+3. AI 返回后 `guard_ticket_reply()` 复核价格，发现改价就回退票务原文。
+4. 票档常识里的 1688/980 只是面值，禁止当售价。
+
+### AI 不是训练出来的
+
+DeepSeek Key 不等于训练。AI 只做最后润色，价格和事实由代码锁定。规则书/Word 是每次请求时随 prompt 递进去的"开卷小抄"，换模型、换服务器都有效。
+
+---
+
+## 8. 本机关键 ID
+
+| 名称 | ID |
+|---|---|
+| 樱花飞舞（买家测试号） | `1620778109` |
+| 保证有票（卖家自动回复号） | `2207900297890` |
+| 容祖儿商品 | `1104839433994` |
+| 容祖儿模板 | `a7c3764dac0eb27e7a8d90bd` |
+| 蔡徐坤模板 | `fc3958be74439bdc4795a242` |
+| 烧饼模板 | `86cb7361fdcf5b6a5ce209c0` |
+| 边伯贤模板 | `f41d491b2cf8f7ebe736454e` |
+
+---
+
+## 9. 验收基准（回归用例）
+
+| 场景 | 期望 |
+|---|---|
+| 容祖儿「20号980多少钱」 | 报价 ¥1,400（已加价） |
+| 容祖儿「21号980」 | 如实说没有，不乱报 |
+| 蔡徐坤「29号1988内场」 | 6 区 ¥3,800 |
+| 「29号还有票吗」 | 罗列 29 号各票档，不只报一个最低价 |
+| 「都有什么票面啊」 | 列票面 + 区域/票档，不报售价 |
+| 「11」「还有票吗」 | 反问日期和票面，不乱报数字 |
+| 群里 `1400出24号980连-529/532` | 不出现 ¥730（529/532 是区域编号，不是价） |
+
+接口自测：
+
+```bash
+curl -s -X POST "http://127.0.0.1:4000/api/ask" \
+  -H "Content-Type: application/json" \
+  -d '{"templateId":"a7c3764dac0eb27e7a8d90bd","question":"20号980多少钱"}'
+```
+
+---
+
+## 10. 本轮未完成（接手重点）
+
+### 10.1 已改但未提交的文件（8 个）
+
+```
+backend-web/app/api/routes/ai_global.py
+backend-web/app/api/routes/ai_playbook.py
+common/services/global_ai.py
+frontend/src/api/aiGlobal.ts
+frontend/src/api/aiPlaybook.ts
+frontend/src/pages/accounts/Accounts.tsx
+frontend/src/pages/aiGlobal/AIGlobal.tsx
+frontend/src/pages/aiPlaybook/AIPlaybook.tsx
+```
+
+已做：`py_compile` 通过、`npx tsc --noEmit` 通过、`vite build` 通过。
+**未做：接口实测、服务重启、提交。**
+
+### 10.2 当前服务状态
+
+- 4000 票务：在跑（PID 2732）
+- 9000 闲鱼前端：在跑（PID 33404）
+- **8089 后台：已停**
+- **8090 websocket：已停**
+
+### 10.3 验证步骤（按顺序）
+
+先起服务：
+
+```bash
+cd "D:/develop/Code/xianyu-auto-reply/backend-web" && "C:/Users/sg183/AppData/Local/Programs/Python/Python313/python.exe" -u main.py
+cd "D:/develop/Code/xianyu-auto-reply/websocket" && "C:/Users/sg183/AppData/Local/Programs/Python/Python313/python.exe" -u main.py
+```
+
+（两条分开在两个终端/后台任务里跑。）
+
+1. **总控读取**：`GET /api/v1/ai-global` 应返回 `playbook` 和 `catalog`。
+2. **总控保存**：`PUT /api/v1/ai-global` 带 `playbook`，再 GET 确认 `ai.global_playbook` 已落库。
+3. **账号继承**：`GET /api/v1/ai-playbook/1620778109`，应看到 `playbook` 是合成后的、`configured=false`、`override={}`。
+4. **账号微调**：PUT 一份改过 `extra_rules` 的完整 playbook，再 GET，`override` 里应只有 `extra_rules`，`configured=true`。
+5. **清空微调**：把 `global_playbook` 原样 PUT 回去，`configured` 应变回 `false`。
+6. **前端**：浏览器强刷 `http://127.0.0.1:9000/ai-global`，确认主规则书能编辑；再开 `/ai-playbook`，确认顶部显示"完全继承总控"；账号管理里 AI 弹窗的 API 配置默认收起。
+
+登录拿 token：
+
+```bash
+TOKEN=$(curl -s -X POST "http://127.0.0.1:8089/api/v1/auth/login" \
+  -H "Content-Type: application/json" \
+  -d '{"username":"admin","password":"123456"}' \
+  | "C:/Users/sg183/AppData/Local/Programs/Python/Python313/python.exe" -c "import sys,json;print(json.load(sys.stdin)['token'])")
+```
+
+### 10.4 提交
+
+```bash
+git -C "D:/develop/Code/xianyu-auto-reply" add -A
+git -C "D:/develop/Code/xianyu-auto-reply" commit -m "feat: 主规则书全局化，规则书改为账号微调，账号API配置折叠"
+```
+
+票务仓库本轮没改，不用提交。
+
+### 10.5 本轮之后还能做的
+
+- QQ 成交通知要老板装 NapCat（或 go-cqhttp），开 HTTP API（默认 3000），填 `QQ_NOTIFY_BASE_URL`、`QQ_NOTIFY_TARGET_QQ`，再把 `QQ_NOTIFY_ENABLED=true`。默认是关的。
+- 票档常识（1688/988/788、VIP/SVIP）需要在票务模板的"票面档位"里填，代码不会写死。
+- 多艺人模板路由目前靠"问题 + 商品标题"关键词打分，新艺人多了要补关键词。
+
+---
+
+## 11. 已知风险
+
+1. **闲鱼风控**：会推"安全问卷"卡（引流_钓鱼欺诈）。别对真实客户高频压测；回复已有 3-15 秒随机延迟和话术轮换。
+2. **AI 编价**：任何绕过 `render_ticket_quote` + `guard_ticket_reply` 的改动都会导致乱报价，赔真钱。
+3. **Mongo 空库**：dbpath 指错会显示 0 个模板，先查这个再查代码。
+4. **前端改了没生效**：90% 是没重建 dist 或没强刷。
+5. **账号 403 / 登录弹窗**：cookie 过期，走扫码恢复；后台静默续期在 `cookie_renew_browser_service.py`。
+6. **端口占用**：重启前先查 `Get-NetTCPConnection -State Listen -LocalPort 4000,8089,8090,9000`。
+
+---
+
+## 12. 常用命令速查
+
+```bash
+# 端口占用
+Get-NetTCPConnection -State Listen -LocalPort 4000,8089,8090,9000 |
+  Select-Object LocalPort,OwningProcess | Sort-Object LocalPort
+
+# 杀进程
+Stop-Process -Id <PID> -Force
+
+# 闲鱼前端编译 + 构建
+cd "D:/develop/Code/xianyu-auto-reply/frontend"
+npx tsc --noEmit
+npx vite build --emptyOutDir false
+
+# 后端语法检查
+"C:/Users/sg183/AppData/Local/Programs/Python/Python313/python.exe" -m py_compile <文件>
+
+# 票务模板列表
+curl -s "http://127.0.0.1:4000/api/templates"
+
+# 问价台
+# http://127.0.0.1:9000/ticket-bridge
+```
+
+---
+
+## 13. 交接检查清单
+
+- [ ] 读完本文和 `.workbuddy/memory/MEMORY.md`
+- [ ] MySQL / Redis / Mongo 都在
+- [ ] 4000、9000 在跑
+- [ ] 8089、8090 已重新启动
+- [ ] 第 10.3 节 6 步验证通过
+- [ ] 8 个文件已提交到 dev
+- [ ] 验证结果补写进 `.workbuddy/memory/2026-12-03.md`
+
+---
+
+## 14. 最近提交基线
+
+闲鱼 `dev`：
+
+```
+3c99236 feat: AI Key 与总规则全局化，账号只留开关与细节
+d28dbf0 feat: AI 注入票档常识并接入 QQ 成交通知
+b41099b feat(ai): DeepSeek润色接入 + 票务桥真发前AI润色 + 自有票/话术模板/AI规则书/防风控档位
+```
+
+票务 `dev`：
+
+```
+7392ab1 feat: 问价返回票档常识并支持票面清单问答
+956896d feat(ask): /api/ask 支持传入自有票列表参与查价
+4204d26 fix(ask): 挡住座位区号被当票价 + 模糊问价不再乱报数字
+```

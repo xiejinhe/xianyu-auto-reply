@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api import deps
 from common.models.user import User
 from common.schemas.common import ApiResponse
+from common.services.ai_playbook import normalize_playbook, rules_catalog
 from common.services.ai_provider_service import chat_with_ai_ex, fetch_ai_model_list
 from common.services.docx_text import extract_docx_text
 from common.services.global_ai import (
@@ -23,10 +24,12 @@ from common.services.global_ai import (
     GLOBAL_AI_ENABLED,
     GLOBAL_AI_KEY,
     GLOBAL_AI_MODEL,
+    GLOBAL_AI_PLAYBOOK,
     GLOBAL_AI_PROVIDER,
     GLOBAL_AI_RULES,
     GLOBAL_AI_RULES_FILE,
     load_global_ai,
+    load_global_playbook,
     mask_key,
 )
 from common.services.system_setting_bridge import set_global_ai_values
@@ -53,6 +56,7 @@ class SavePayload(BaseModel):
     model_name: str = ""
     api_key: str = ""
     rules: str = ""
+    playbook: Dict[str, Any] = {}
 
 
 class ChatPayload(BaseModel):
@@ -103,6 +107,8 @@ async def get_global_ai(
             "has_api_key": bool(cfg.get(GLOBAL_AI_KEY, "").strip()),
             "rules": cfg.get(GLOBAL_AI_RULES, ""),
             "rules_filename": cfg.get(GLOBAL_AI_RULES_FILE, ""),
+            "playbook": load_global_playbook(cfg),
+            "catalog": rules_catalog(),
         },
     )
 
@@ -119,6 +125,9 @@ async def save_global_ai(
         GLOBAL_AI_BASE_URL: (payload.base_url or "").strip(),
         GLOBAL_AI_MODEL: (payload.model_name or "").strip(),
         GLOBAL_AI_RULES: (payload.rules or "").strip()[:20000],
+        GLOBAL_AI_PLAYBOOK: json.dumps(
+            normalize_playbook(payload.playbook), ensure_ascii=False
+        ),
     }
     # Key 留空 = 不修改，避免掩码写回去
     if payload.api_key.strip():

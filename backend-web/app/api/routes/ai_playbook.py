@@ -25,8 +25,11 @@ from common.models.xy_account import XYAccount
 from common.schemas.common import ApiResponse
 from common.services.ai_chat_modes import AI_CHAT_MODES, AI_CHAT_MODE_RULES
 from common.services.global_ai import (
+    diff_playbook,
     load_global_ai,
+    load_global_playbook,
     merge_global_into_settings,
+    merge_playbook,
     render_global_rules_block,
 )
 from common.services.ai_playbook import (
@@ -170,16 +173,19 @@ async def get_ai_playbook(
         return ApiResponse(success=False, message="账号不存在")
 
     settings = await _effective_settings(account, db)
-    playbook = _read_playbook(account)
-    configured = bool(playbook)
+    playbook = settings.get("ai_playbook") or default_playbook()
+    global_pb = settings.get("global_playbook") or {}
+    override = settings.get("ai_playbook_override") or {}
 
     return ApiResponse(
         success=True,
         data={
             "account_id": account_id,
             "nickname": account.display_name or account.remark or account.account_id,
-            "playbook": playbook or default_playbook(),
-            "configured": configured,
+            "playbook": playbook,
+            "global_playbook": global_pb,
+            "override": override,
+            "configured": bool(override),
             "catalog": rules_catalog(),
             "ai_ready": bool(settings.get("api_key")),
             "account_ai_enabled": bool(settings.get("ai_enabled")),
@@ -203,23 +209,19 @@ async def save_ai_playbook(
     if not account:
         return ApiResponse(success=False, message="账号不存在")
 
-    playbook = normalize_playbook(payload.playbook)
-    # 全空 = 恢复成程序默认人设（老逻辑），不是"清空成空白人设"
-    if (
-        playbook["identity"] == DEFAULT_IDENTITY
-        and playbook["style"] == DEFAULT_STYLE
-        and not playbook["extra_rules"]
-        and not playbook["banned_phrases"]
-    ):
-        stored: dict = {}
-        msg = "已恢复默认设定"
-    else:
-        stored = playbook
-        msg = "设置已保存，下一轮回复就生效"
+    # 只存「和总控主规则不一样的那几条」；一样的自动继承，不动它们。
+    global_pb = load_global_playbook(await load_global_ai(db))
+    stored = diff_playbook(global_pb, payload.playbook)
+    msg = (
+        "已存成这个账号的微调，下一轮回复就生效"
+        if stored
+        else "已清空微调，这个号现在完全跟随总控主规则"
+    )
 
     metadata = dict(account.metadata_json or {})
     settings = dict(metadata.get("ai_reply_settings") or {})
-    settings["ai_playbook"] = stored
+    settings["ai_playbook_override"] = stored
+    settings.pop("ai_playbook", None)
     metadata["ai_reply_settings"] = settings
     account.metadata_json = metadata
     db.add(account)
@@ -228,7 +230,7 @@ async def save_ai_playbook(
     return ApiResponse(
         success=True,
         message=msg,
-        data={"configured": bool(stored), "playbook": playbook},
+        data={"configured": bool(stored), "playbook": merge_playbook(global_pb, stored)},
     )
 
 
