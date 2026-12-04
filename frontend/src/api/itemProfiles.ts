@@ -62,18 +62,20 @@ interface ApiResult<T> {
 
 /** 容错：旧档案的 face_values 可能是 [980] / ["980"] / [{value,area}] 混写 */
 export function normalizeFaceValues(raw: any): FaceValue[] {
+  return displayFaceValues(raw)
+    .map(f => ({ value: f.value.trim(), area: f.area.trim() }))
+    .filter(f => f.value)
+}
+
+/** 编辑态用：保留空行，否则「加一个票面」点了等于没加 */
+export function displayFaceValues(raw: any): FaceValue[] {
   if (!Array.isArray(raw)) return []
-  const out: FaceValue[] = []
-  raw.forEach((row: any) => {
+  return raw.map((row: any) => {
     if (row && typeof row === 'object') {
-      const value = String(row.value ?? row.face ?? '').trim()
-      if (value) out.push({ value, area: String(row.area ?? '').trim() })
-    } else {
-      const value = String(row ?? '').trim()
-      if (value) out.push({ value, area: '' })
+      return { value: String(row.value ?? row.face ?? ''), area: String(row.area ?? '') }
     }
+    return { value: String(row ?? ''), area: '' }
   })
-  return out
 }
 
 export const emptyProfile = (accountId = '', itemId = ''): ItemProfile => ({
@@ -136,6 +138,24 @@ export async function deleteProfile(accountId: string, itemId: string): Promise<
 export async function templateOptions(): Promise<Array<{ id: string; name: string }>> {
   const r = await get<ApiResult<Array<{ id: string; name: string }>>>(`${PREFIX}/templates`)
   return r.success ? (r.data || []) : []
+}
+
+/** 从商品标题识别演出信息（本地解析 + 大麦公开搜索补场馆） */
+export interface ParsedShowInfo {
+  artist: string
+  city: string
+  dates: string[]
+  venue: string
+  show_name: string
+  show_time?: string
+  source: string
+  note: string
+}
+
+export async function parseTitle(title: string, online = true): Promise<ParsedShowInfo> {
+  const r = await post<ApiResult<ParsedShowInfo>>(`${PREFIX}/parse-title`, { title, online })
+  if (!r.success) throw new Error(r.message || '识别失败')
+  return r.data!
 }
 
 export interface PermissionInfo {

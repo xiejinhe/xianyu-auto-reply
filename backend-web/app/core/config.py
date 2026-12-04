@@ -54,6 +54,11 @@ class BackendWebConfig(BaseConfig):
         default="http://127.0.0.1:8091",
         alias="SCHEDULER_SERVICE_URL"
     )
+    # 票务系统地址：商品档案页拉模板清单用（和 websocket/.env 的 TICKET_BRIDGE_URL 同源）
+    ticket_bridge_url: str = Field(
+        default="http://127.0.0.1:4000",
+        alias="TICKET_BRIDGE_URL"
+    )
     
     # 静态文件目录（共享）
     static_dir: str = Field(default="static", alias="STATIC_DIR")

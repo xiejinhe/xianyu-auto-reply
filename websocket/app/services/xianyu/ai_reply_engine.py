@@ -115,15 +115,17 @@ class AIReplyEngine:
     TICKET_HARD_RULES = """【票务硬规则（最高优先级，任何情况下不得违反）】
 0. 说得像真人：把【本次报价】里的事实用你自己的话重新组织一遍，不要照抄参考话术的原句。
    数字、票面、日期、位置必须一字不差，但句子顺序、语气、用词要自然变化，1-2 句、40 字以内。
-   照抄参考话术等于没干活。
-1. 【票务常识】只用来听懂客户：1688/988/788 这类数字是票面（面值），不是售价；内场、看台、VIP、SVIP 是区域或票档。客户问“有哪些票面/什么档位”，按常识里的档位列给他，一个都不许漏、不许自己加；但绝不能把常识里的数字当售价报出去。
-2. 价格只能来自下面的【本次报价】，数字、票面、位置必须与之完全一致；不许打折、加价、凑整或编造。
-3. 报价里没出现的日期/票面/区域/场次，一律不许报价，只能说"这个我帮你确认下"，绝不许拿别的场次价格糊弄客户。
+   照抄参考话术等于没干活。客户没说、本次报价也没确认的日期，一律不许写进回复；场次日期清单只是资料，不是客户已选的日期。
+1. 【票务常识】只用来听懂客户：1688/988/788 这类数字是票面（面值），不是售价；内场、看台、VIP、SVIP 是区域或票档。客户问“有哪些票面/什么档位”，按常识里的档位列给他，一个都不许漏、不许自己加，也不要带日期；但绝不能把常识里的数字当售价报出去。
+2. 价格只能来自下面的【本次报价】，数字、票面、位置必须与之完全一致；不许打折、加价、凑整或编造。客户只问票面/有没有票时，本回合没有报价，一个价格数字都不许出现。
+3. 报价里没出现的日期/票面/区域/场次，一律不许报价，只能说"这个我帮你确认下"，绝不许拿别的场次价格糊弄客户，也不许自己挑一天问客户要不要。
 4. 绝不提成本、进价、拿货价、同行价、加价、毛利、利润、票源、群、后台、AI 这些内部信息。
 5. 客户提到的日期/票面/区域/张数要逐项对上；信息不全就先问清楚，一次只问一个问题。
 6. 不承诺"保证有票""百分百真票""绝对能进场"，也不承诺具体发货时间。
 {closing}
-8. 不要复述客户原话，不要客套开场，不要分点列条。"""
+8. 不要复述客户原话，不要客套开场，不要分点列条。
+9. 回答必须接住客户当前这个问题：问清单就答清单，问哪天有就先问/答日期，问价才报价；信息不够时只追问缺的那一项。没有确定报价的回合，绝不催拍、绝不说“一张也行”“直接拍就好”。
+10. 不许编库存和稀缺性：报价里没写就别说“就这一张/仅剩一张/最后一张”，也不能编客户没说的身份、关系、保证。"""
 
     # 报价后是否引导下单，由 AI 介入档位决定（避免"只报价"档被硬规则逼着推销）
     CLOSING_GUIDE = "7. 报完价顺势引导下单：让客户闲鱼直接拍下，或问\"要几张、留个手机号\"。"
@@ -143,6 +145,10 @@ class AIReplyEngine:
     # 价格/成本相关词：AI 说出来就说明它跑偏了，直接回退确定性报价
     TICKET_FORBIDDEN_WORDS = (
         "成本", "进价", "拿货价", "同行价", "加价", "毛利", "利润", "内部价", "票源",
+        # 报价里没确认过的稀缺话术，AI 不许自己编来催单
+        "就这一张", "就剩一张", "只剩一张", "仅剩一张", "最后一张", "就这一张了",
+        # 闲鱼引流红线：不许把客户往站外联系方式带
+        "留个手机号", "手机号", "微信号", "加微信", "留个微信",
     )
     # 代拍专属禁词：老板要求只说「帮抢服务费」，不许说成佣金/后台。
     # 注意不能禁「本金」——标准话术「票面本金我做链接时一起放进去」里就有。
@@ -253,6 +259,7 @@ class AIReplyEngine:
         reply: str,
         ticket_quote: Optional[Dict[str, Any]],
         playbook: Any = None,
+        question: str = "",
     ) -> tuple[str, bool, str]:
         """AI 回复落地前的一道闸：改价了/提内部信息了/说了禁用词，就退回确定性报价。
 
@@ -275,6 +282,34 @@ class AIReplyEngine:
 
         if not isinstance(ticket_quote, dict):
             return text, True, ""
+
+        def _reject(reason: str) -> tuple[str, bool, str]:
+            fallback = str(
+                ticket_quote.get("reply") or ticket_quote.get("answer") or ""
+            ).strip()
+            return (fallback or "这个我帮你确认下，稍等我回你"), False, reason
+
+        # 问答对不上闸门①：AI 自己从「场次日期资料」里挑一天，客户根本没提。
+        # 只有客户问句或本次确定性回复里出现过的日期才算已确认。
+        _src_text = " ".join(
+            str(ticket_quote.get(k) or "") for k in ("reply", "answer")
+        )
+        _allowed_days = set(re.findall(r"(\d{1,2})\s*[号日]", f"{question} {_src_text}"))
+        _claimed_days = set(re.findall(r"(\d{1,2})\s*[号日]", text))
+        _invented_days = sorted(_claimed_days - _allowed_days)
+        if _invented_days:
+            return _reject("invented_day:" + ",".join(_invented_days))
+
+        # 问答对不上闸门②：问票面/问有没有时，本回合没有确定报价，
+        # AI 却冒出 ¥/元/一张多少钱，把清单答成报价/催拍。
+        _level = str(ticket_quote.get("level") or "")
+        _money = ticket_quote.get("quote") if isinstance(ticket_quote.get("quote"), dict) else {}
+        _has_confirmed_price = (
+            _money.get("unit") is not None or _money.get("total") is not None
+        )
+        if _level in ("catalog", "maybe", "no", "vague") and not _has_confirmed_price:
+            if re.search(r"(?:¥|￥|\d+\s*(?:元|块钱)|(?<!\d)\d+\s*一张|一张\s*\d)", text):
+                return _reject("unquoted_price")
 
         forbidden = list(self.TICKET_FORBIDDEN_WORDS)
         if ticket_quote.get("_daipai"):
@@ -1159,6 +1194,10 @@ class AIReplyEngine:
                 context_str = "\n".join([
                     f"{msg['role']}: {msg['content']}" for msg in context[-10:]
                 ])
+                # 报价润色只处理当前这一句：历史里有砍价/别的票，模型很容易
+                # 顺着历史答成“不能再便宜了”之类，和当前问题驴唇不对马嘴。
+                if ticket_quote is not None:
+                    context_str = ""
                 
                 # 构建用户消息
                 max_bargain_rounds = settings.get("max_bargain_rounds", 3)
@@ -1166,15 +1205,14 @@ class AIReplyEngine:
                 max_discount_amount = settings.get("max_discount_amount", 100)
                 
                 if ticket_quote is not None:
-                    # 票务模式：价格已经由票务系统算死，议价空间不在 AI 手里
+                    # 票务模式：价格已经由票务系统算死，议价空间不在 AI 手里。
+                    # 不喂历史对话，只让它就当前这句把确定性答复说成人话。
                     user_prompt = f"""商品信息：
 {item_desc}
 
-最近对话：
-{context_str}
-
 用户消息：{message}
 
+只回答用户当前这一句，不要顺着之前的聊天话题答别的事。
 按要求回一句能直接发出去的话。价格和位置只能照【本次报价】说，不许自己算、不许让价："""
                 else:
                     user_prompt = f"""商品信息：
@@ -1234,7 +1272,8 @@ class AIReplyEngine:
 
                 if reply:
                     reply, price_ok, guard_reason = self.guard_ticket_reply(
-                        reply, ticket_quote, settings.get("ai_playbook") or None
+                        reply, ticket_quote, settings.get("ai_playbook") or None,
+                        question=message,
                     )
                     if not price_ok:
                         logger.warning(

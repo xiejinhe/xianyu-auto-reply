@@ -88,6 +88,13 @@ class WebSocketConfig(BaseConfig):
         default=True, alias="TICKET_BRIDGE_AI_POLISH"
     )
 
+    # 人工接管灰度挡板：默认只让白名单测试号方向（allow_from -> allow_to，
+    # 即 樱花飞舞 -> 保证有票）触发自动回复；真实客户一律静默、只通知由人工回，
+    # 不查价、不模板、不 AI、不关键词。调通后把这项设为 false，即面向所有客户全量放开。
+    ai_test_peers_only: bool = Field(
+        default=True, alias="AI_TEST_PEERS_ONLY"
+    )
+
     # 静态文件目录（共享）
     static_dir: str = Field(default="static", alias="STATIC_DIR")
 

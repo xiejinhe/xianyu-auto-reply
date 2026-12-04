@@ -421,6 +421,10 @@ def render_ticket_quote(quote: Any, question: str = "") -> str:
                 "客户问“有哪些票面/什么档位”时按这份常识回答；"
                 "但这份常识不是报价，绝不能把里面的数字当售价报给客户。"
             )
+            kb_lines.append(
+                "场次日期清单只是演出资料，不代表客户已经定了哪天；"
+                "客户没说日期时，不许自己从这份清单里挑一天写进回复。"
+            )
 
     if level == "no":
         lines.append("结论=没有：如实说没看到这个票，可以帮客户盯着，绝不许报任何价格。")
@@ -434,6 +438,19 @@ def render_ticket_quote(quote: Any, question: str = "") -> str:
             lines.append("结论=可接单：可以按上面的帮抢价回复，但不承诺百分百抢到。")
         else:
             lines.append("结论=确定有：可以直接报这个价，并引导客户拍下。")
+
+    has_confirmed_price = bool(money.get("unit") is not None or money.get("total"))
+    if level in ("catalog", "maybe", "no", "vague") and not has_confirmed_price:
+        lines.append(
+            "本回合没有确定报价：只能回答清单、反问或如实说没有；"
+            "禁止出现 ¥、元、块钱、一张多少钱这类价格说法，也不要催客户直接拍下。"
+            "客户没说的日期不许自己挑，结尾只追问日期或票面。"
+        )
+    else:
+        lines.append(
+            "只有本回合【本次报价】里确认过的日期/票面/位置才算事实；"
+            "上面的场次日期清单只是背景资料，不许替客户挑一天报。"
+        )
 
     quote_block = "【本次报价（唯一价格来源）】\n" + "\n".join(lines)
     if kb_lines:

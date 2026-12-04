@@ -644,6 +644,33 @@ class AutoReplyService:
             cfg = _get_ws_settings()
             if not getattr(cfg, "ticket_bridge_ai_polish", True):
                 return answer, "rule"
+            # AI 灰度挡板：真实客户不润色，直接发票务模板原文
+            if not self._auto_reply_peer_allowed(send_user_id):
+                logger.debug(f"【{self.cookie_id}】AI 灰度挡板：发件人 {send_user_id} 不在放行名单，润色跳过用原文")
+                return answer, "rule"
+
+            # 省 token：清单/反问/没有/罗列这类回合本身没有确定报价，
+            # 模板话术已经是确定性答案，AI 只会加噪音、还白花钱，直接发原文。
+            import re as _re
+            _level = str(ticket.get("level") or "")
+            _money = ticket.get("quote") if isinstance(ticket.get("quote"), dict) else {}
+            _has_price = _money.get("unit") is not None or _money.get("total") is not None
+            if _level in ("catalog", "list", "maybe", "no", "vague") and not _has_price:
+                logger.info(
+                    f"【{self.cookie_id}】非报价回合(level={_level})跳过 AI 润色，直接发确定性话术（省 token）"
+                )
+                return answer, "rule_skip_no_quote"
+            # 客户什么具体信息都没给（无日期/票面/区域/批次/座位），AI 只会照抄模板
+            # 或自己编日期，白花 token 还容易答非所问 → 直接发票务确定性话术。
+            _specific = bool(_re.search(
+                r"\d{1,2}\s*[号日]|\d{3,4}|内场|看台|VIP|SVIP|\d+区|[一二三]开|单机|连座|三连|四连",
+                str(message or ""),
+            ))
+            if not _specific:
+                logger.info(
+                    f"【{self.cookie_id}】客户未给具体日期/票面/区域，跳过 AI 润色（省 token，避免照抄）"
+                )
+                return answer, "rule_skip_vague"
 
             # self_message 分支进来前已把会话 pause（当成"人工介入"），而 AI 引擎
             # 生成后有二次检测：发现 pause 就放弃回复。这里临时摘掉暂停标记，
@@ -720,6 +747,12 @@ class AutoReplyService:
                     )
                     if polished and polished.strip():
                         text = polished.strip()
+                        if text == str(answer or "").strip():
+                            # 真调了模型但一字未改 = 这次 AI 白花钱，标记出来便于排查
+                            logger.info(
+                                f"【{self.cookie_id}】票务桥润色：AI 输出与模板原文完全一致（空转），本次按原文发送"
+                            )
+                            return text, "ai_noop"
                         logger.info(
                             f"【{self.cookie_id}】票务桥润色：AI({ticket.get('matched_template')}) -> “{text[:60]}”"
                         )
@@ -889,11 +922,16 @@ class AutoReplyService:
             # auto 档 + AI 真的可用：问价交给 AI 去说（它拿的是同一份票务报价，
             # 且有防编价闸门），桥这边只算价不发。否则模板会先抢答，AI 根本轮不上。
             # 想让模板直接发、不让 AI 插手，把档位切到「只自动报价」即可。
-            if real_send and mode == MODE_AUTO and not is_managed_sender and await self._ai_will_handle(message):
+            # AI 灰度挡板：真实客户在挡板期不让位给 AI，桥自己发模板；只有白名单测试号走 AI
+            if (
+                real_send and mode == MODE_AUTO and not is_managed_sender
+                and self._auto_reply_peer_allowed(sender)
+                and await self._ai_will_handle(message)
+            ):
                 real_send = False
                 log_payload["decision_reason"] = "deferred_to_ai"
                 log_payload.setdefault("context_snapshot", {})["ticket_bridge_deferred"] = "ai_enabled"
-                logger.info(f"【{self.cookie_id}】AI 会接这条消息，报价交给 AI 回复，模板不抢发")
+                logger.info(f"【{self.cookie_id}】AI 会接这条消息（灰度放行），报价交给 AI 回复，模板不抢发")
 
             # —— 防风控：安全问卷 / 风控卡片命中即停 ——
             if is_risk_message(message):
@@ -982,6 +1020,11 @@ class AutoReplyService:
                     message, final_answer, ticket, item_id, chat_id, sender
                 )
                 log_payload.setdefault("context_snapshot", {})["ticket_bridge_polish"] = polish_mode
+                log_payload["reply_strategy"] = (
+                    "ai" if polish_mode == "ai"
+                    else "ai_noop" if polish_mode == "ai_noop"
+                    else "rule"
+                )
 
                 send_results = await self._send_text_with_separator(
                     websocket=websocket,
@@ -1119,6 +1162,35 @@ class AutoReplyService:
                         websocket=websocket, chat_id=chat_id, send_user_id=send_user_id,
                         is_inbound=False,
                     )
+                return
+
+            # ===== 人工接管灰度挡板（AI_TEST_PEERS_ONLY=true，默认）=====
+            # 测试期：只有白名单测试号方向（樱花飞舞 -> 保证有票）才走自动回复/AI；
+            # 真实客户一律静默——不查价、不模板、不 AI、不关键词、不默认回复，
+            # 只发一条通知让老板在闲鱼/QQ 看到有人来消息，由人工回复。
+            # 调通后把 AI_TEST_PEERS_ONLY 设 false，这段即整体跳过，恢复全量自动回复。
+            if not self._auto_reply_peer_allowed(_sender_id):
+                log_payload["process_status"] = "skipped"
+                log_payload["decision_reason"] = "gray_gate_human_only"
+                log_payload.setdefault("context_snapshot", {})["gray_gate"] = "real_customer_human_only"
+                logger.info(
+                    f"【{self.cookie_id}】人工接管灰度挡板：真实客户 {_sender_id} 的消息不自动回复，"
+                    f"仅通知人工处理: {send_message[:30]}"
+                )
+                # 只发消息通知（和主流程末尾同一套过滤），让老板知道要人工回
+                try:
+                    _skip_kw = await self.get_filter_keywords('skip_notify')
+                    if not self.should_skip_notify(send_message, _skip_kw):
+                        await self._send_notification(
+                            send_user_name=send_user_name,
+                            send_user_id=send_user_id,
+                            send_message=send_message,
+                            chat_id=chat_id,
+                            item_id=item_id,
+                            msg_time=msg_time,
+                        )
+                except Exception as _ne:
+                    logger.warning(f"【{self.cookie_id}】灰度挡板通知发送失败（不影响静默）: {_ne}")
                 return
 
             # —— 三档开关（账号级）：在票务桥之前判断，控制整条自动回复链路 ——
@@ -1545,6 +1617,27 @@ class AutoReplyService:
                 return await get_ai_reply_engine().is_ai_enabled(self.cookie_id, s)
         except Exception as e:
             logger.debug(f"【{self.cookie_id}】AI 启用状态查询失败，按未启用处理: {e}")
+            return False
+
+    def _auto_reply_peer_allowed(self, sender_id: str) -> bool:
+        """AI 灰度挡板：这条消息的发件人现在能不能用 AI。
+
+        挡板开启（AI_TEST_PEERS_ONLY=true，默认）：
+          只有白名单测试号方向（allow_from -> allow_to，樱花飞舞 -> 保证有票）放行进 AI；
+          真实客户一律 False，走规则/模板。
+        挡板关闭：所有人都能用 AI（调通后把配置设 false 即可，不用改代码）。
+        """
+        try:
+            from app.core.config import get_settings as _gs
+            cfg = _gs()
+            if not getattr(cfg, "ai_test_peers_only", True):
+                return True
+            allow_from = self._bridge_allow_set(cfg.ticket_bridge_send_allow_from)
+            allow_to = self._bridge_allow_set(cfg.ticket_bridge_send_allow_to)
+            receiver = str(self.cookie_id or "").strip()
+            return bool(sender_id and sender_id in allow_from and receiver in allow_to)
+        except Exception as e:
+            logger.debug(f"【{self.cookie_id}】AI 灰度挡板读取失败，按不放行处理: {e}")
             return False
 
     async def _ai_will_handle(self, message: str) -> bool:
@@ -2716,7 +2809,19 @@ class AutoReplyService:
         reply_trace = self._reply_trace_var.get()
         try:
             from app.services.xianyu.ai_reply_engine import get_ai_reply_engine
-            
+
+            # AI 灰度挡板：测试号互发期，真实客户一律不进 AI 主流程，走默认回复/模板。
+            # 白名单测试号消息在 handle_chat_message 的 _is_managed_peer 分支已提前 return，
+            # 不会走到这里；这里拦下的就是真实客户。
+            if not self._auto_reply_peer_allowed(send_user_id):
+                logger.debug(
+                    f"【{self.cookie_id}】AI 灰度挡板：发件人 {send_user_id} 不在放行名单，"
+                    f"跳过 AI 主流程，交给默认回复"
+                )
+                if reply_trace is not None:
+                    reply_trace.setdefault("context_snapshot", {})["ai_gray_gate"] = "blocked_real_customer"
+                return None
+
             account = await self._get_account(session)
             if not account:
                 return None

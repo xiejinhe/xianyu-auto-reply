@@ -80,6 +80,22 @@ def _data(p: ItemProfile) -> dict:
     }
 
 
+class ParseTitleRequest(BaseModel):
+    title: str
+    online: bool = True   # 是否查大麦公开搜索补场馆
+
+
+@router.post("/parse-title")
+async def parse_title(body: ParseTitleRequest, current_user: User = Depends(get_current_active_user)):
+    """从商品标题解析艺人 / 城市 / 演出日期 / 场馆，供配置页一键带入。
+    不写库，只返回建议值；用户可手动改。联网失败也不影响本地解析结果。"""
+    from common.services.show_info_parser import parse_show_info
+    if not body.title.strip():
+        return ApiResponse(success=False, message="标题为空")
+    info = await parse_show_info(body.title.strip(), online=body.online)
+    return ApiResponse(success=True, data=info)
+
+
 class ProfileRequest(BaseModel):
     id: Optional[int] = None
     name: str = ""

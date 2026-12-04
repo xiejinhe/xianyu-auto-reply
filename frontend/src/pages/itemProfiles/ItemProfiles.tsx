@@ -12,7 +12,7 @@ import {
 } from 'lucide-react'
 import {
   listProfiles, itemOptions, getProfileById, saveProfile, deleteProfileById,
-  templateOptions, getPermission, setPermission, batchImportCsv, normalizeFaceValues,
+  templateOptions, getPermission, setPermission, batchImportCsv, normalizeFaceValues, displayFaceValues, parseTitle,
   emptyProfile, type ItemProfile, type ItemOption, type ProfileTarget,
   type PriceRow, type PermissionInfo, type FaceValue,
 } from '@/api/itemProfiles'
@@ -112,6 +112,15 @@ export function ItemProfiles() {
   const [previewOpen, setPreviewOpen] = useState(false)
   const [previewText, setPreviewText] = useState('')
   const [pickerOpen, setPickerOpen] = useState(false)
+  // 批量录入：按区域一次录多个票面 / 一次粘贴多行价目表
+  const [bulkFaceOpen, setBulkFaceOpen] = useState(false)
+  const [bulkFaceArea, setBulkFaceArea] = useState('内场')
+  const [bulkFaceText, setBulkFaceText] = useState('')
+  const [bulkPriceOpen, setBulkPriceOpen] = useState(false)
+  const [bulkPriceText, setBulkPriceText] = useState('')
+  const [bulkRound, setBulkRound] = useState('一开')
+  const [bulkSeat, setBulkSeat] = useState('单机')
+  const [parsing, setParsing] = useState(false)
 
   const optionMap = useMemo(() => {
     const m = new Map<string, ItemOption>()
@@ -270,15 +279,96 @@ export function ItemProfiles() {
 
   // 票面资料库：值 + 区域，AI 靠它把客户说的「980」翻译成「看台」
   const updateFaceRow = (i: number, key: keyof FaceValue, value: string) => {
-    const next = normalizeFaceValues(form.face_values)
+    const next = displayFaceValues(form.face_values)
       .map((f, idx) => idx === i ? { ...f, [key]: value } : f)
     update('face_values', next)
   }
   const addFaceRow = () => {
-    update('face_values', [...normalizeFaceValues(form.face_values), { value: '', area: '' }])
+    update('face_values', [...displayFaceValues(form.face_values), { value: '', area: '' }])
   }
   const removeFaceRow = (i: number) => {
-    update('face_values', normalizeFaceValues(form.face_values).filter((_, idx) => idx !== i))
+    update('face_values', displayFaceValues(form.face_values).filter((_, idx) => idx !== i))
+  }
+
+  /** 从商品标题识别艺人/城市/日期/场馆，带进表单（只填还空着的字段，不覆盖手填内容） */
+  const autoFillFromTitle = async (fillAll = false) => {
+    const titles = form.targets
+      .map(t => optionMap.get(`${t.account_id}|${t.item_id}`)?.title || '')
+      .filter(Boolean)
+    const title = titles[0]
+    if (!title) {
+      addToast({ type: 'error', message: '这个档案还没关联商品，没有标题可识别' })
+      return
+    }
+    setParsing(true)
+    try {
+      const info = await parseTitle(title, true)
+      const patch: Partial<ItemProfile> = {}
+      if (fillAll || !form.artist) patch.artist = info.artist
+      if (fillAll || !form.venue) patch.venue = info.venue
+      if (fillAll || !form.show_dates.length) patch.show_dates = info.dates
+      if (!Object.keys(patch).length) {
+        addToast({ type: 'success', message: `识别完成，但字段已有内容。点「覆盖识别」可强制替换。${info.note || ''}` })
+        return
+      }
+      setForm(prev => ({ ...prev, ...patch } as ItemProfile))
+      setDirty(true)
+      addToast({
+        type: info.note ? 'error' : 'success',
+        message: `已从标题识别：${[info.artist, info.city, info.venue, info.dates.join('/')].filter(Boolean).join(' · ') || '没识别到内容'}${info.note ? `（${info.note}）` : ''}`,
+      })
+    } catch (e) {
+      addToast({ type: 'error', message: getApiErrorMessage(e, '识别失败') })
+    } finally {
+      setParsing(false)
+    }
+  }
+
+  /** 批量票面：一个区域下可一次写多个票面（980 1280 1680） */
+  const addBulkFaces = () => {
+    const vals = bulkFaceText.split(/[,，、\s\n]+/).map(s => s.trim()).filter(Boolean)
+    if (!vals.length || !bulkFaceArea.trim()) return
+    const next = [...displayFaceValues(form.face_values), ...vals.map(v => ({ value: v, area: bulkFaceArea.trim() }))]
+    update('face_values', next)
+    setBulkFaceText('')
+    addToast({ type: 'success', message: `已添加 ${vals.length} 个票面到「${bulkFaceArea.trim()}」` })
+  }
+
+  /**
+   * 批量价目表：每行「区域 票面 下限 上限」，一行就是一档价。
+   * 同一区域里 980/1280 一个价就写在同一行：票面格填「980 1280」或「980/1280」，不拆行。
+   * 想给不同票面不同价，就自己多写一行。票面留空写「内场 - 200 300」，表示按区域定价。
+   */
+  const addBulkPrices = () => {
+    const rows: PriceRow[] = []
+    for (const line of bulkPriceText.split(/\n+/)) {
+      // 行尾的说明文字（— / ← / # 之后的）不参与解析，方便直接从 placeholder 改
+      const clean = line.split(/[—←#]/)[0].trim()
+      const parts = clean.split(/[\t,，\s]+/).filter(Boolean)
+      if (parts.length < 3) continue
+      const num = (s: string) => Number(String(s).replace(/[^\d.]/g, '')) || 0
+      let area = '', face = '', lo = 0, hi = 0
+      if (parts.length === 3) {
+        // 区域 下限 上限（无票面）
+        area = parts[0]; lo = num(parts[1]); hi = num(parts[2])
+      } else {
+        // 区域 [票面...] 下限 上限；多个票面并排写在同一格（空格/斜杠都行），不拆行
+        area = parts[0]
+        lo = num(parts[parts.length - 2])
+        hi = num(parts[parts.length - 1])
+        const faceToken = parts.slice(1, parts.length - 2).join(' ').replace(/[\/、|]+/g, ' ').trim()
+        face = faceToken && faceToken !== '-' && faceToken !== '无' ? faceToken : ''
+      }
+      if (!area || !lo || !hi) continue
+      rows.push({ area, face, round: bulkRound, seat_type: bulkSeat, min: lo, max: hi })
+    }
+    if (!rows.length) {
+      addToast({ type: 'error', message: '没解析出有效行。格式：区域 票面 下限 上限，如「内场 980/1280 200 300」' })
+      return
+    }
+    update('price_table', [...form.price_table, ...rows])
+    setBulkPriceText('')
+    addToast({ type: 'success', message: `已批量添加 ${rows.length} 行价目表` })
   }
 
   const togglePerm = async (userId: number) => {
@@ -442,7 +532,21 @@ export function ItemProfiles() {
 
             {/* 基础事实 */}
             <Card title="基础事实" icon={<BookOpen className="w-4 h-4 text-blue-500" />}
-              extra={<span className="text-[11px] text-slate-400">AI 靠这些听懂客户</span>}>
+              extra={
+                <div className="flex items-center gap-2">
+                  <button type="button" className="btn-ios-secondary btn-sm" disabled={parsing}
+                    onClick={() => autoFillFromTitle(false)}>
+                    <Sparkles className="w-3.5 h-3.5" /> {parsing ? '识别中…' : '从标题识别'}
+                  </button>
+                  <button type="button" className="btn-ios-ghost btn-sm" disabled={parsing}
+                    onClick={() => autoFillFromTitle(true)} title="用识别结果覆盖已填内容">
+                    覆盖识别
+                  </button>
+                </div>
+              }>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                「从标题识别」只填空着的字段；识别不到场馆时可手动补。识别结果来自标题 + 大麦公开搜索，仅供参考，报价前请核对。
+              </p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <Field label="艺人 / 演出名">
                   <input className="input-ios w-full text-xs" value={form.artist} onChange={e => update('artist', e.target.value)} placeholder="如 边伯贤" />
@@ -456,13 +560,13 @@ export function ItemProfiles() {
                   onChange={e => update('show_dates', e.target.value.split(/[,，]/).map(s => s.trim()).filter(Boolean))} placeholder="12/20, 12/24" />
               </Field>
               <Field label="票面 / 票档（资料库）"
-                hint="标注每个票面属于内场还是看台，AI 才能听懂客户说的「980」到底问的是哪片区域">
+                hint="告诉 AI 客户说的「980」是内场还是看台。这里不定价，只是帮 AI 听懂；按区域定价时可以不填。">
                 <div className="space-y-2">
-                  {normalizeFaceValues(form.face_values).map((f, i) => (
+                  {displayFaceValues(form.face_values).map((f, i) => (
                     <div key={i} className="grid grid-cols-[1fr_1fr_32px] gap-2 items-center">
                       <input className="input-ios w-full text-xs" value={f.value}
                         onChange={e => updateFaceRow(i, 'value', e.target.value)}
-                        placeholder="980 或 SVIP" />
+                        placeholder="980 或 VIP" />
                       <input className="input-ios w-full text-xs" list="item-profile-area-options" value={f.area}
                         onChange={e => updateFaceRow(i, 'area', e.target.value)}
                         placeholder="内场 / 看台" />
@@ -471,11 +575,39 @@ export function ItemProfiles() {
                       </button>
                     </div>
                   ))}
-                  {!normalizeFaceValues(form.face_values).length && (
-                    <p className="text-[11px] text-slate-400">还没有票面。按区域定价时也可以不填，但填了 AI 才能听懂客户报的票面数字。</p>
+                  {!displayFaceValues(form.face_values).length && (
+                    <p className="text-[11px] text-slate-400">还没有票面。不填也能跑，但客户只报数字时 AI 会反问是哪个区域。</p>
                   )}
+
+                  {/* 批量录入：按区域一次录多个票面 */}
+                  <div className="rounded-lg border border-slate-200 dark:border-slate-700 p-2.5 space-y-2">
+                    <button type="button" className="flex items-center gap-1 text-[11px] text-blue-600 dark:text-blue-400"
+                      onClick={() => setBulkFaceOpen(v => !v)}>
+                      <Sparkles className="w-3.5 h-3.5" /> {bulkFaceOpen ? '收起批量录入' : '批量录入（一个区域多个票面）'}
+                    </button>
+                    {bulkFaceOpen && (
+                      <>
+                        <div className="grid grid-cols-[0.8fr_2fr_auto] gap-2 items-end">
+                          <div>
+                            <label className="text-[10px] text-slate-400">区域</label>
+                            <input className="input-ios w-full text-xs" list="item-profile-area-options" value={bulkFaceArea}
+                              onChange={e => setBulkFaceArea(e.target.value)} placeholder="内场" />
+                          </div>
+                          <div>
+                            <label className="text-[10px] text-slate-400">票面（空格 / 逗号分隔，可多行）</label>
+                            <input className="input-ios w-full text-xs" value={bulkFaceText}
+                              onChange={e => setBulkFaceText(e.target.value)}
+                              onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addBulkFaces() } }}
+                              placeholder="980 1280 1680" />
+                          </div>
+                          <button type="button" className="btn-ios-primary btn-sm" onClick={addBulkFaces}>添加</button>
+                        </div>
+                        <p className="text-[10px] text-slate-400">例：区域填「看台」、票面填「680 980 1280」，一次生成 3 条。</p>
+                      </>
+                    )}
+                  </div>
                   <button type="button" className="btn-ios-secondary btn-sm self-start" onClick={addFaceRow}>
-                    <Plus className="w-3.5 h-3.5" /> 加一个票面
+                    <Plus className="w-3.5 h-3.5" /> 加一行
                   </button>
                 </div>
               </Field>
@@ -505,11 +637,44 @@ export function ItemProfiles() {
                   extra={<span className="text-[11px] text-amber-600 dark:text-amber-400">帮抢服务费，不含票面本金</span>}>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
                     按<b>区域</b>定价（内场 / 看台为主，少数特殊演出内场反而更便宜），票面留空即可。
-                    只有个别演出是按票面分档定价的，那就填票面、区域留空——两种都支持。
+                    一个区域里几个票面同一个价，就把票面写一起（空格隔开，如「980 1280」），不用拆行。
+                    只有个别演出是按票面分档定价的，那就填票面、区域留空——几种都能填。
                   </p>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
                     AI 先报上限，客户不接受可让到下限，但不低于下限、不把区间甩给客户。
                   </p>
+                  {/* 批量粘贴：一次录入多行价目表 */}
+                  <div className="rounded-lg border border-amber-200 dark:border-amber-900/50 p-2.5 space-y-2">
+                    <button type="button" className="flex items-center gap-1 text-[11px] text-amber-600 dark:text-amber-400"
+                      onClick={() => setBulkPriceOpen(v => !v)}>
+                      <Sparkles className="w-3.5 h-3.5" /> {bulkPriceOpen ? '收起批量录入' : '批量粘贴价目表（多行一次录入）'}
+                    </button>
+                    {bulkPriceOpen && (
+                      <>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="text-[10px] text-slate-400">批次</label>
+                            <select className="input-ios w-full text-xs" value={bulkRound} onChange={e => setBulkRound(e.target.value)}>
+                              {ROUNDS.map(r => <option key={r}>{r}</option>)}
+                            </select>
+                          </div>
+                          <div>
+                            <label className="text-[10px] text-slate-400">座位</label>
+                            <select className="input-ios w-full text-xs" value={bulkSeat} onChange={e => setBulkSeat(e.target.value)}>
+                              {SEATS.map(r => <option key={r}>{r}</option>)}
+                            </select>
+                          </div>
+                        </div>
+                        <textarea className="input-ios w-full resize-y text-xs leading-relaxed" rows={4} value={bulkPriceText}
+                          onChange={e => setBulkPriceText(e.target.value)}
+                          placeholder={'每行：区域 票面 下限 上限（一行一档价，不拆行）\n内场 980 1280 200 300\n看台 680 100 150\n内场 - 400 500   ← 票面留空表示按区域定价'} />
+                        <div className="flex items-center gap-2">
+                          <button type="button" className="btn-ios-primary btn-sm" onClick={addBulkPrices}>解析并添加</button>
+                          <span className="text-[10px] text-slate-400">一行就是一档价；同一区域多个票面一个价就写一起（如「内场 980 1280 200 300」），不拆行；支持 Excel 粘贴</span>
+                        </div>
+                      </>
+                    )}
+                  </div>
                   <div className="grid grid-cols-[0.9fr_0.9fr_0.8fr_0.8fr_0.6fr_0.6fr_32px] gap-2 text-[11px] font-medium text-slate-500 dark:text-slate-400 px-1">
                     <span>区域</span><span>票面</span><span>批次</span><span>座位</span><span>下限</span><span>上限</span><span />
                   </div>
@@ -517,7 +682,8 @@ export function ItemProfiles() {
                     <div key={i} className="grid grid-cols-[0.9fr_0.9fr_0.8fr_0.8fr_0.6fr_0.6fr_32px] gap-2 items-center">
                       <input className="input-ios w-full text-xs" list="item-profile-area-options" value={row.area}
                         onChange={e => updatePriceRow(i, 'area', e.target.value)} placeholder="内场" />
-                      <input className="input-ios w-full text-xs" value={row.face} onChange={e => updatePriceRow(i, 'face', e.target.value)} placeholder="可空" />
+                      <input className="input-ios w-full text-xs" value={row.face} onChange={e => updatePriceRow(i, 'face', e.target.value)}
+                        placeholder="980 1280 空格分隔" title="同一行多个票面用空格隔开，表示这些票面同一个价；不拆行" />
                       <select className="input-ios w-full text-xs" value={row.round} onChange={e => updatePriceRow(i, 'round', e.target.value)}>
                         {ROUNDS.map(r => <option key={r}>{r}</option>)}
                       </select>
