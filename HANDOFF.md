@@ -4,6 +4,11 @@
 > 交接原因：换 WorkBuddy 账号，新账号没有旧的会话记忆
 > 接手顺序：先读本文 → 再读 `.workbuddy/memory/MEMORY.md` → 需要细节再看 `.workbuddy/memory/2026-12-03.md`
 
+> **⚠️ 2026-12-04 更新（以这段为准）**：第 10 节「8 个文件未提交 / 服务已停」已过时。
+> 上一版改动已入库 `c929af3`；AI 拟人化改造已入库 `9246b20`（回滚点 tag `rollback-20261204-before-ai-humanfix`）。
+> 8090 websocket 已启动（`/health` 200）；8089/4000/9000 在跑，8091 scheduler 未启。
+> 细节与验收见 `.workbuddy/memory/2026-12-04.md`。
+
 ---
 
 ## 0. 一句话现状
