@@ -168,6 +168,21 @@ class AIReplyEngine:
             raw = next((g for g in m.groups() if g), None)
             if raw and raw.isdigit():
                 out.add(int(raw))
+        out |= self._extract_bare_numbers(text)
+        return out
+
+    def _extract_explicit_prices(self, text: str) -> set:
+        """只抠带单位的价格（¥/元/块/一张）。这些必须严格在报价内。"""
+        out = set()
+        for m in self._PRICE_RE.finditer(text or ""):
+            raw = next((g for g in m.groups() if g), None)
+            if raw and raw.isdigit():
+                out.add(int(raw))
+        return out
+
+    def _extract_bare_numbers(self, text: str) -> set:
+        """只抠裸数字（不带单位）。票面（面值）常以裸数字出现，需要单独放行。"""
+        out = set()
         for m in self._BARE_NUM_RE.finditer(text or ""):
             num = int(m.group(1))
             if 1900 <= num <= 2035:  # 年份，不当价格
@@ -355,7 +370,27 @@ class AIReplyEngine:
         # 代拍：允许 [min, max] 区间内还价（含票面），超出即回退
         allowed |= daipai_extra_allowed(ticket_quote)
 
-        bad = [p for p in self._extract_prices(text) if p not in allowed]
+        # 票面（面值）允许以裸数字出现在「问票面/档位」的回合里：
+        # 客户说"20号有好几个档位呢"，AI 答"980/1280/1680 都有，您要哪档"——
+        # 以前这些裸数字会被当成改价直接打回模板，客户就永远拿不到像样的回答。
+        # 带 ¥/元/一张 的写法仍严格按报价校验，面值绝不许当售价报。
+        allowed_faces: set = set()
+        _kb = ticket_quote.get("knowledge") if isinstance(ticket_quote.get("knowledge"), dict) else {}
+        _ask_faces = re.search(r"票面|票档|档位|有哪些|有什么|几档|哪些档", str(question or ""))
+        # 没有确定报价的回合（没有/乱问/清单）里根本没有价可报，裸数字只能是票面，
+        # 也放行——否则 AI 明明答对了"21号980暂时没看到"，还会被打回模板。
+        _no_price_turn = _level in ("no", "vague", "catalog", "maybe", "list") and not _has_confirmed_price
+        if _kb and (_ask_faces or _no_price_turn):
+            for item in (_kb.get("faces") or []):
+                s = str(item)
+                if s.isdigit():
+                    allowed_faces.add(int(s))
+
+        bad = [p for p in self._extract_explicit_prices(text) if p not in allowed]
+        bad += [
+            p for p in self._extract_bare_numbers(text)
+            if p not in allowed and p not in allowed_faces
+        ]
         if bad:
             fallback = str(ticket_quote.get("reply") or ticket_quote.get("answer") or "").strip()
             if fallback:
@@ -1132,8 +1167,10 @@ class AIReplyEngine:
                 bargain_result = await db_session.execute(bargain_stmt)
                 bargain_count = bargain_result.scalar() or 0
                 
-                # 检查议价轮数限制
-                if intent == "price":
+                # 检查议价轮数限制（只对"AI 自己报价"的普通商品生效）
+                # 票务模式价格由票务系统算死、AI 无权让价，回合数限制只会吐出
+                # "已经是最优惠的了"这种和问题无关的废话，反而把正确报价盖掉。
+                if intent == "price" and ticket_quote is None:
                     max_bargain_rounds = settings.get("max_bargain_rounds", 3)
                     if bargain_count >= max_bargain_rounds:
                         logger.info(f"【{cookie_id}】议价次数已达上限 ({bargain_count}/{max_bargain_rounds})")
@@ -1191,13 +1228,13 @@ class AIReplyEngine:
                 logger.info(f"[AI回复] 商品信息构建完成: {item_desc}")
                 
                 # 构建对话历史
+                # 票务模式下以前会把历史清空，结果 AI 看不到客户上一句自己报过什么，
+                # 客户追问/质疑/换话题时只能重复同一句报价——这才是"驴唇不对马嘴"的主因。
+                # 现在保留最近 6 条，但明确告诉模型：历史里的价格和日期一律作废。
+                history_limit = 6 if ticket_quote is not None else 10
                 context_str = "\n".join([
-                    f"{msg['role']}: {msg['content']}" for msg in context[-10:]
+                    f"{msg['role']}: {msg['content']}" for msg in context[-history_limit:]
                 ])
-                # 报价润色只处理当前这一句：历史里有砍价/别的票，模型很容易
-                # 顺着历史答成“不能再便宜了”之类，和当前问题驴唇不对马嘴。
-                if ticket_quote is not None:
-                    context_str = ""
                 
                 # 构建用户消息
                 max_bargain_rounds = settings.get("max_bargain_rounds", 3)
@@ -1206,13 +1243,17 @@ class AIReplyEngine:
                 
                 if ticket_quote is not None:
                     # 票务模式：价格已经由票务系统算死，议价空间不在 AI 手里。
-                    # 不喂历史对话，只让它就当前这句把确定性答复说成人话。
+                    # 历史只用于听懂客户在说什么（追问/质疑/换话题），历史里的价格一律作废。
                     user_prompt = f"""商品信息：
 {item_desc}
 
+最近对话（只用来理解客户在说什么：里面出现过的价格、日期、票面都已作废，不许复述、不许引用，一切以【本次报价】为准）：
+{context_str or "（这是本次会话的第一句）"}
+
 用户消息：{message}
 
-只回答用户当前这一句，不要顺着之前的聊天话题答别的事。
+接住客户当前这句话：他在追问、质疑、砍价或换话题，就先正面回应他的问题，再按【本次报价】说事实；不要重复上一句说过的话，不要答别的事。
+客户这一句如果是质疑或反驳上一句，先认一句"是我没说清"，再问清他要哪一档/哪一天，这一句不要重复报同一个价；正常问价直接报，不要用这句。
 按要求回一句能直接发出去的话。价格和位置只能照【本次报价】说，不许自己算、不许让价："""
                 else:
                     user_prompt = f"""商品信息：

@@ -651,7 +651,6 @@ class AutoReplyService:
 
             # 省 token：清单/反问/没有/罗列这类回合本身没有确定报价，
             # 模板话术已经是确定性答案，AI 只会加噪音、还白花钱，直接发原文。
-            import re as _re
             _level = str(ticket.get("level") or "")
             _money = ticket.get("quote") if isinstance(ticket.get("quote"), dict) else {}
             _has_price = _money.get("unit") is not None or _money.get("total") is not None
@@ -660,17 +659,10 @@ class AutoReplyService:
                     f"【{self.cookie_id}】非报价回合(level={_level})跳过 AI 润色，直接发确定性话术（省 token）"
                 )
                 return answer, "rule_skip_no_quote"
-            # 客户什么具体信息都没给（无日期/票面/区域/批次/座位），AI 只会照抄模板
-            # 或自己编日期，白花 token 还容易答非所问 → 直接发票务确定性话术。
-            _specific = bool(_re.search(
-                r"\d{1,2}\s*[号日]|\d{3,4}|内场|看台|VIP|SVIP|\d+区|[一二三]开|单机|连座|三连|四连",
-                str(message or ""),
-            ))
-            if not _specific:
-                logger.info(
-                    f"【{self.cookie_id}】客户未给具体日期/票面/区域，跳过 AI 润色（省 token，避免照抄）"
-                )
-                return answer, "rule_skip_vague"
+            # 客户信息不全时不跳过 AI：以前这里直接发模板，结果客户问"能推荐一下票么"
+            # 会收到一句硬邦邦的"¥1,200 一张，您要几张？"，既不接话也不追问。
+            # 现在 AI 拿得到最近几轮对话，让它先接住客户的问法、再按报价说事实；
+            # 价格闸门仍然锁死，AI 说错数字会回退票务原文，不会报错价。
 
             # self_message 分支进来前已把会话 pause（当成"人工介入"），而 AI 引擎
             # 生成后有二次检测：发现 pause 就放弃回复。这里临时摘掉暂停标记，
@@ -713,6 +705,10 @@ class AutoReplyService:
                         "quote": ticket.get("quote"),
                         "quotes": ticket.get("quotes"),
                         "matched_template": ticket.get("matched_template"),
+                        # 票档常识必须一起带给 AI：以前只给报价，客户问"有哪些档位"
+                        # AI 手里没有清单，只能复述同一个价。这就是"驴唇不对马嘴"的一半。
+                        "knowledge": ticket.get("knowledge"),
+                        "where": ticket.get("where"),
                         "_from": "bridge_polish",
                     }
                     # 代拍分区间信息带过去，润色时同样锁价、允许区间内还价
@@ -1065,6 +1061,8 @@ class AutoReplyService:
                 "model": ticket.get("model"),
                 "quote": ticket.get("quote"),
                 "quotes": ticket.get("quotes"),
+                "knowledge": ticket.get("knowledge"),
+                "where": ticket.get("where"),
                 "sent": sent,
                 "send_mode": "real" if real_send else "dry_run",
                 "from_account": sender,
@@ -2966,6 +2964,9 @@ class AutoReplyService:
                             "answer": snapshot.get("answer"),
                             "level": snapshot.get("level"),
                             "quote": snapshot.get("quote"),
+                            "quotes": snapshot.get("quotes"),
+                            "knowledge": snapshot.get("knowledge"),
+                            "where": snapshot.get("where"),
                             "matched_template": snapshot.get("matched_template"),
                             "_from": "bridge_cache",
                         }
