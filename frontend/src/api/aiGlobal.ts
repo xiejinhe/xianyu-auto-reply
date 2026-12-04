@@ -12,6 +12,8 @@ export interface GlobalAIConfig {
   rules: string
   rules_filename: string
   playbook: Record<string, any>
+  banned_words: string[]
+  default_banned_words: string[]
   catalog: {
     editable: Array<{ key: string; label: string; text: string; default: boolean }>
     style_presets: Array<{ label: string; text: string }>
@@ -40,6 +42,7 @@ export async function saveGlobalAI(payload: {
   api_key: string
   rules: string
   playbook: Record<string, any>
+  banned_words?: string[]
 }): Promise<string> {
   const r = await put<ApiResult<null>>(PREFIX, payload)
   if (!r.success) throw new Error(r.message || '保存失败')

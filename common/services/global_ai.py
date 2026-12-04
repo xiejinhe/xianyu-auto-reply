@@ -14,8 +14,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from common.models.system_setting import SystemSetting
 from common.services.ai_playbook import (
+    DEFAULT_BANNED_WORDS,
     default_playbook,
     is_blank_playbook,
+    normalize_banned_words,
     normalize_playbook,
 )
 
@@ -27,6 +29,7 @@ GLOBAL_AI_RULES = "ai.global_rules"
 GLOBAL_AI_RULES_FILE = "ai.global_rules_filename"
 GLOBAL_AI_ENABLED = "ai.global_enabled"
 GLOBAL_AI_PLAYBOOK = "ai.global_playbook"
+GLOBAL_AI_BANNED_WORDS = "ai.global_banned_words"
 
 GLOBAL_AI_SETTING_KEYS: tuple[str, ...] = (
     GLOBAL_AI_KEY,
@@ -37,6 +40,7 @@ GLOBAL_AI_SETTING_KEYS: tuple[str, ...] = (
     GLOBAL_AI_RULES_FILE,
     GLOBAL_AI_ENABLED,
     GLOBAL_AI_PLAYBOOK,
+    GLOBAL_AI_BANNED_WORDS,
 )
 
 GLOBAL_AI_DEFAULT_SETTINGS: Dict[str, tuple[str, str]] = {
@@ -48,6 +52,10 @@ GLOBAL_AI_DEFAULT_SETTINGS: Dict[str, tuple[str, str]] = {
     GLOBAL_AI_RULES: ("", "全局补充说明：票面常识、话术底线等自由文本，所有账号共用"),
     GLOBAL_AI_RULES_FILE: ("", "全局规则来源文件名（上传 Word 后自动记录）"),
     GLOBAL_AI_PLAYBOOK: ("", "全局主规则书 JSON（身份、语气、行为准则），所有账号共用"),
+    GLOBAL_AI_BANNED_WORDS: (
+        ",".join(DEFAULT_BANNED_WORDS),
+        "全局红线词：AI 回复里出现就整句作废、回退票务原文（可在 AI 总控里改）",
+    ),
 }
 
 
@@ -200,6 +208,9 @@ def merge_global_into_settings(
 
     global_pb = load_global_playbook(global_settings)
     merged["global_playbook"] = global_pb
+    merged["global_banned_words"] = normalize_banned_words(
+        global_settings.get(GLOBAL_AI_BANNED_WORDS)
+    )
     if global_pb or not (account_settings or {}).get("ai_playbook"):
         merged["ai_playbook"] = merge_playbook(global_pb, _override_of(account_settings))
     return merged

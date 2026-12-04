@@ -33,8 +33,11 @@ from common.services.item_profile_service import (
     daipai_extra_allowed, daipai_range_leak,
 )
 from common.services.ai_playbook import (
+    DEFAULT_BANNED_WORDS,
     banned_phrases_hit,
+    banned_word_hit,
     is_blank_playbook,
+    normalize_banned_words,
     normalize_playbook,
     render_playbook,
     render_ticket_quote,
@@ -131,6 +134,16 @@ class AIReplyEngine:
     CLOSING_GUIDE = "7. 报完价顺势引导下单：让客户闲鱼直接拍下，或问\"要几张、留个手机号\"。"
     CLOSING_QUOTE_ONLY = "7. 报完价就结束，不要引导下单，不要问\"要几张\"，不要推销。"
 
+    # 一条示范：教它「先判断意图 → 再取事实 → 自己组句」，
+    # 而不是在参考话术里找一句最像的直接发出去。只给思路，不给可复制的答案。
+    # 注意示范里刻意不放价格数字，防止它把示范里的数字抄进回复。
+    TICKET_REASONING_DEMO = """【照着这个思路想，别照抄这句话】
+客户说："21号的980还有吗"
+你先想：① 他要的是 21 号、980 票面，在问有没有、顺便问价；
+② 去【本次报价】里找 21 号 980；③ 有就报那个数、把位置说清；没有就直说没看到，再问他要不要换个档。
+你回："21号980的暂时没看到，21号别的档还有，要不要我帮你看看？"
+（示范里一个价格数字都没有——价格只能来自【本次报价】。【本次报价】里的参考话术只是事实来源，整句照发等于没干活，每次都要按当下这条报价重新组织。）"""
+
     # 代拍商品的硬规则：允许区间内还价，但不许甩区间、不许低于下限、不问身份证
     DAIPAI_HARD_RULES = """【代拍报价硬规则（最高优先级，任何情况下不得违反）】
 1. 先报【本次报价】里的上限价；客户还价可在下限到上限之间直接答应，但不低于下限、不高于上限。
@@ -142,15 +155,11 @@ class AIReplyEngine:
 7. 说得像真人：把【本次报价】的事实用你自己的话重新组织，1-2 句、40 字以内，不要照抄参考话术原句。
 8. 客户没给全票面/批次/座位，一次只问一个问题，不要自己编价。"""
 
-    # 价格/成本相关词：AI 说出来就说明它跑偏了，直接回退确定性报价
-    TICKET_FORBIDDEN_WORDS = (
-        "成本", "进价", "拿货价", "同行价", "加价", "毛利", "利润", "内部价", "票源",
-        # 报价里没确认过的稀缺话术，AI 不许自己编来催单
-        "就这一张", "就剩一张", "只剩一张", "仅剩一张", "最后一张", "就这一张了",
-        # 闲鱼引流红线：不许把客户往站外联系方式带
-        "留个手机号", "手机号", "微信号", "加微信", "留个微信",
-    )
-    # 代拍专属禁词：老板要求只说「帮抢服务费」，不许说成佣金/后台。
+    # 价格/成本/引流相关词：AI 说出来就说明它跑偏了，直接回退确定性报价。
+    # 词表可在「AI 总控 · 红线词」里改（存 ai.global_banned_words，每轮读库即时生效）；
+    # 这里只是「库读不到时」的兜底默认值，不是唯一真相。
+    TICKET_FORBIDDEN_WORDS = tuple(DEFAULT_BANNED_WORDS)
+    # 代拍专属禁词：老板要只说「帮抢服务费」，不许说成佣金/后台。
     # 注意不能禁「本金」——标准话术「票面本金我做链接时一起放进去」里就有。
     DAIPAI_FORBIDDEN_WORDS = ("佣金", "后台")
     _PRICE_RE = re.compile(
@@ -262,6 +271,7 @@ class AIReplyEngine:
                     )
                     parts.append(self.TICKET_HARD_RULES.replace("{closing}", closing))
         if ticket_quote is not None:
+            parts.append(self.TICKET_REASONING_DEMO)
             parts.append(self.build_ticket_quote_block(ticket_quote, question))
         # 介入深度放最后：覆盖前面的"顺势引导下单"等默认倾向
         rule = AI_CHAT_MODE_RULES.get(chat_mode)
@@ -275,8 +285,12 @@ class AIReplyEngine:
         ticket_quote: Optional[Dict[str, Any]],
         playbook: Any = None,
         question: str = "",
+        extra_forbidden: Any = None,
     ) -> tuple[str, bool, str]:
         """AI 回复落地前的一道闸：改价了/提内部信息了/说了禁用词，就退回确定性报价。
+
+        Args:
+            extra_forbidden: 老板在「AI 总控 · 红线词」里配的词（覆盖默认表）
 
         Returns:
             (final_reply, passed, reason)
@@ -326,14 +340,20 @@ class AIReplyEngine:
             if re.search(r"(?:¥|￥|\d+\s*(?:元|块钱)|(?<!\d)\d+\s*一张|一张\s*\d)", text):
                 return _reject("unquoted_price")
 
-        forbidden = list(self.TICKET_FORBIDDEN_WORDS)
-        if ticket_quote.get("_daipai"):
-            forbidden += list(self.DAIPAI_FORBIDDEN_WORDS)
-        for word in forbidden:
-            if word in text:
+        # 红线词：老板配了就用老板的，没配过才用默认表。命中整句作废、回退原文。
+        words = normalize_banned_words(extra_forbidden)
+        if not words:
+            words = list(self.TICKET_FORBIDDEN_WORDS)
+        if ticket_quote and ticket_quote.get("_daipai"):
+            words += [w for w in self.DAIPAI_FORBIDDEN_WORDS if w not in words]
+        hit = banned_word_hit(text, words)
+        if hit:
+            fallback = ""
+            if isinstance(ticket_quote, dict):
                 fallback = str(ticket_quote.get("reply") or ticket_quote.get("answer") or "").strip()
-                if fallback:
-                    return fallback, False, f"forbidden_word:{word}"
+            if fallback:
+                return fallback, False, f"forbidden_word:{hit}"
+            logger.warning(f"AI 回复命中红线词「{hit}」，但本次没有可回退的报价，仍按原文发送")
 
         if ticket_quote.get("_no_source"):
             fallback = str(ticket_quote.get("reply") or "").strip()
@@ -1315,6 +1335,7 @@ class AIReplyEngine:
                     reply, price_ok, guard_reason = self.guard_ticket_reply(
                         reply, ticket_quote, settings.get("ai_playbook") or None,
                         question=message,
+                        extra_forbidden=settings.get("global_banned_words"),
                     )
                     if not price_ok:
                         logger.warning(

@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>闲鱼 AI 客服改造方案 · 原型 v1</title>
+<style>
+  :root{
+    --ink:#1c2430; --ink2:#4a5768; --ink3:#8b97a8; --line:#e3e8ef;
+    --bg:#f6f8fb; --card:#ffffff;
+    --blue:#2f6fed; --blue-bg:#eef4ff;
+    --green:#12996b; --green-bg:#e9f8f1;
+    --amber:#b9770a; --amber-bg:#fff6e5;
+    --red:#c8372d; --red-bg:#fdeeec;
+    --violet:#7a4fe0; --violet-bg:#f3eefe;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; background:var(--bg); color:var(--ink);
+    font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans SC",sans-serif;
+    font-size:15px; line-height:1.75;
+  }
+  header{
+    position:sticky; top:0; z-index:20; background:rgba(255,255,255,.92);
+    backdrop-filter:blur(8px); border-bottom:1px solid var(--line);
+  }
+  .hd{max-width:1180px; margin:0 auto; padding:14px 24px; display:flex; align-items:center; gap:22px; flex-wrap:wrap}
+  .hd h1{font-size:17px; margin:0; font-weight:700; letter-spacing:.2px}
+  .hd .tag{font-size:12px; color:var(--ink3); border:1px solid var(--line); border-radius:999px; padding:1px 9px}
+  nav{display:flex; gap:16px; margin-left:auto; flex-wrap:wrap}
+  nav a{font-size:13px; color:var(--ink2); text-decoration:none; padding:3px 0; border-bottom:2px solid transparent}
+  nav a:hover{color:var(--blue); border-color:var(--blue)}
+  main{max-width:1180px; margin:0 auto; padding:30px 24px 70px}
+  section{margin-bottom:46px}
+  h2{font-size:19px; margin:0 0 6px; font-weight:700; display:flex; align-items:center; gap:10px}
+  h2 .no{
+    font-size:12px; font-weight:700; color:#fff; background:var(--ink);
+    width:24px; height:24px; border-radius:7px; display:inline-flex; align-items:center; justify-content:center;
+  }
+  .lead{color:var(--ink2); font-size:14px; margin:0 0 18px}
+  .card{background:var(--card); border:1px solid var(--line); border-radius:14px; padding:20px 22px}
+  .grid{display:grid; gap:16px}
+  .g2{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .g4{grid-template-columns:repeat(4,minmax(0,1fr))}
+  @media(max-width:900px){.g2,.g4{grid-template-columns:1fr}}
+
+  /* ===== 一句话现状 ===== */
+  .verdict{display:flex; gap:16px; flex-wrap:wrap}
+  .vbox{flex:1 1 260px; border-radius:14px; padding:16px 18px; border:1px solid var(--line); background:#fff}
+  .vbox b{display:block; font-size:13px; color:var(--ink3); font-weight:600; margin-bottom:4px}
+  .vbox span{font-size:15px; font-weight:600}
+  .vbox.ok{border-color:#bfe6d4; background:var(--green-bg)}
+  .vbox.bad{border-color:#f6cdc7; background:var(--red-bg)}
+  .vbox.mid{border-color:#f3ddb0; background:var(--amber-bg)}
+
+  /* ===== 思维导图 ===== */
+  .map{display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; align-items:start}
+  @media(max-width:1000px){.map{grid-template-columns:repeat(2,minmax(0,1fr))}}
+  @media(max-width:620px){.map{grid-template-columns:1fr}}
+  .lane{background:#fff; border:1px solid var(--line); border-radius:14px; overflow:hidden}
+  .lane>.top{padding:11px 14px; font-size:13px; font-weight:700; color:#fff; letter-spacing:.3px}
+  .lane:nth-child(1)>.top{background:#48566a}
+  .lane:nth-child(2)>.top{background:var(--blue)}
+  .lane:nth-child(3)>.top{background:var(--violet)}
+  .lane:nth-child(4)>.top{background:var(--green)}
+  .lane .body{padding:12px 12px 14px; display:flex; flex-direction:column; gap:8px}
+  .node{border:1px solid var(--line); border-radius:10px; padding:8px 10px; font-size:13px; color:var(--ink2); background:#fcfdff}
+  .node b{display:block; color:var(--ink); font-size:13.5px; font-weight:600; margin-bottom:2px}
+  .node small{display:block; color:var(--ink3); font-size:12px; line-height:1.6}
+  .node.done{border-color:#cfe9dd; background:var(--green-bg)}
+  .node.new{border-color:#c9dbff; background:var(--blue-bg)}
+  .node.ask{border-color:#f3ddb0; background:var(--amber-bg)}
+  .pill{display:inline-block; font-size:11px; padding:0 7px; border-radius:999px; margin-left:6px; vertical-align:1px}
+  .p-done{background:#d6f0e4; color:#0f7a55}
+  .p-new{background:#dbe8ff; color:#1f56c4}
+  .p-ask{background:#fbe9c4; color:#8a5a05}
+
+  /* ===== 原型线框 ===== */
+  .frame{border:1px solid var(--line); border-radius:16px; background:#fff; overflow:hidden}
+  .frame .bar{display:flex; align-items:center; gap:8px; padding:10px 14px; background:#f2f5f9; border-bottom:1px solid var(--line)}
+  .dot{width:9px;height:9px;border-radius:50%;background:#d7dee8}
+  .frame .bar span{font-size:12px; color:var(--ink3); margin-left:8px}
+  .frame .canvas{padding:18px; background:#fbfcfe}
+  .wire{border:1px dashed #c7d2e0; border-radius:12px; padding:14px; background:#fff; margin-bottom:14px}
+  .wire.new{border:1px solid var(--blue); box-shadow:0 0 0 3px rgba(47,111,237,.08)}
+  .wire .wt{font-size:13px; font-weight:700; display:flex; align-items:center; gap:8px; margin-bottom:8px}
+  .wire .wt em{font-style:normal; font-size:11px; font-weight:600; color:#fff; background:var(--blue); border-radius:5px; padding:1px 6px}
+  .wire .wt i{font-style:normal; font-size:11px; color:var(--ink3); font-weight:500}
+  .field{border:1px solid var(--line); border-radius:8px; padding:8px 10px; font-size:12.5px; color:var(--ink3); background:#fcfdff; margin-bottom:8px}
+  .field.area{min-height:58px}
+  .chips{display:flex; flex-wrap:wrap; gap:6px; margin:6px 0 10px}
+  .chip{font-size:11.5px; padding:2px 9px; border-radius:999px; border:1px solid var(--line); color:var(--ink2); background:#fbfcff}
+  .chip.lock{border-color:#e6d3d0; background:var(--red-bg); color:#a3352c}
+  .row{display:grid; grid-template-columns:1fr 1fr; gap:12px}
+  @media(max-width:760px){.row{grid-template-columns:1fr}}
+  .btnrow{display:flex; gap:10px; align-items:center; margin-top:4px}
+  .btn{font-size:12.5px; padding:6px 14px; border-radius:8px; background:var(--blue); color:#fff; font-weight:600}
+  .btn.ghost{background:#fff; color:var(--ink2); border:1px solid var(--line); font-weight:500}
+
+  /* ===== 改动三条 ===== */
+  .change{background:#fff; border:1px solid var(--line); border-radius:14px; padding:18px 20px; margin-bottom:14px}
+  .change h3{font-size:15px; margin:0 0 4px; display:flex; align-items:center; gap:8px}
+  .change h3 .n{font-size:12px; color:#fff; background:var(--ink); width:20px;height:20px;border-radius:6px; display:inline-flex;align-items:center;justify-content:center}
+  .kv{display:grid; grid-template-columns:74px 1fr; gap:6px 12px; font-size:13.5px; margin-top:10px}
+  .kv dt{color:var(--ink3); font-weight:600}
+  .kv dd{margin:0; color:var(--ink2)}
+  code{background:#f1f4f9; border-radius:5px; padding:1px 5px; font-size:12.5px; color:#2a3a52; font-family:ui-monospace,Consolas,monospace}
+
+  /* ===== 待确认 ===== */
+  .q{background:#fff; border:1px solid var(--line); border-radius:14px; padding:18px 20px; margin-bottom:14px}
+  .q h3{font-size:14.5px; margin:0 0 4px}
+  .q p{margin:0 0 10px; font-size:13px; color:var(--ink3)}
+  .opt{display:flex; gap:10px; align-items:flex-start; border:1px solid var(--line); border-radius:10px; padding:10px 12px; margin-bottom:8px; background:#fcfdff}
+  .opt .box{width:15px;height:15px;border:1.6px solid #c3ccd9;border-radius:4px; flex:0 0 auto; margin-top:4px}
+  .opt .txt{font-size:13.5px; color:var(--ink2)}
+  .opt .txt b{color:var(--ink)}
+  .rec{border-color:#bfe6d4; background:var(--green-bg)}
+  .rec .txt:after{content:"推荐"; font-size:11px; color:#0f7a55; background:#d6f0e4; border-radius:999px; padding:0 7px; margin-left:8px}
+  footer{color:var(--ink3); font-size:12.5px; text-align:center; padding-top:10px}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="hd">
+    <h1>闲鱼 AI 客服改造方案</h1>
+    <span class="tag">原型 v1 · 待确认，未动代码</span>
+    <nav>
+      <a href="#verdict">一句话现状</a>
+      <a href="#map">思维导图</a>
+      <a href="#proto">页面原型</a>
+      <a href="#change">改哪三处</a>
+      <a href="#ask">要你拍板</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+
+  <!-- ============ 一句话现状 ============ -->
+  <section id="verdict">
+    <h2><span class="no">0</span>先说结论：不是模型笨，是我们没给它"想"的余地</h2>
+    <p class="lead">上一版已经修掉三个硬伤（已提交、有回滚 tag）。剩下这三件事，还没动一行代码，先给你看图确认。</p>
+    <div class="verdict">
+      <div class="vbox ok">
+        <b>已经修好 · 上一版</b>
+        <span>报价时对话记忆被清空 → 已保留最近 6 轮</span>
+      </div>
+      <div class="vbox ok">
+        <b>已经修好 · 上一版</b>
+        <span>议价满 3 轮硬回绝 → 只对"纯砍价"生效</span>
+      </div>
+      <div class="vbox mid">
+        <b>这次要动 · 3 处</b>
+        <span>红线词看不见 / 没有思考示范 / 预算报超</span>
+      </div>
+      <div class="vbox bad">
+        <b>其实不用动</b>
+        <span>自有票优先，代码里已经排在最前面了</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 思维导图 ============ -->
+  <section id="map">
+    <h2><span class="no">1</span>思维导图：四层，从"为什么傻"到"怎么验收"</h2>
+    <p class="lead">左边是毛病，右边是能力。绿色=已有/已修，蓝色=这次要加，黄色=要你拍板。</p>
+    <div class="map">
+
+      <div class="lane">
+        <div class="top">第一层 · 它为什么像傻子</div>
+        <div class="body">
+          <div class="node done"><b>报价时把记忆清空 <span class="pill p-done">已修</span></b><small>客户追问"不对啊"，它只看到一句问话，当然驴唇不对马嘴。</small></div>
+          <div class="node done"><b>砍价满 3 轮硬回绝 <span class="pill p-done">已修</span></b><small>直接甩一句固定话术，把正确报价整个盖掉。</small></div>
+          <div class="node done"><b>模糊提问直接发模板 <span class="pill p-done">已修</span></b><small>"能推荐一下票么"收到"有的，¥1200 一张"。</small></div>
+          <div class="node new"><b>把参考话术当答案照抄 <span class="pill p-new">这次</span></b><small>提示词里给了"参考话术"，模型就挑最像的那句原样发出去。</small></div>
+          <div class="node ask"><b>红线词只写在代码里 <span class="pill p-ask">这次</span></b><small>你在后台看不到，也改不了，全靠嘴说。</small></div>
+        </div>
+      </div>
+
+      <div class="lane">
+        <div class="top">第二层 · AI 总控（一个页面管全部）</div>
+        <div class="body">
+          <div class="node done"><b>AI 连接 <span class="pill p-done">已有</span></b><small>Key / 接口地址 / 模型，全账号共用一个。</small></div>
+          <div class="node done"><b>主规则书 <span class="pill p-done">已有</span></b><small>它是谁、怎么说话、字数、8 条行为准则开关。</small></div>
+          <div class="node done"><b>补充说明 <span class="pill p-done">已有</span></b><small>能直接编辑，也能上传 Word 灌进来。</small></div>
+          <div class="node new"><b>红线词（新增编辑框） <span class="pill p-new">这次</span></b><small>上面锁死一批只读，下面你自己加，保存即生效。</small></div>
+          <div class="node new"><b>思考示范（只读一条） <span class="pill p-new">这次</span></b><small>教它：先判断意图 → 再取事实 → 自己组句。</small></div>
+          <div class="node done"><b>跟它聊，改规则 <span class="pill p-done">已有</span></b><small>大白话提要求，它给你一份改好的规则，点采纳。</small></div>
+        </div>
+      </div>
+
+      <div class="lane">
+        <div class="top">第三层 · 价格口径</div>
+        <div class="body">
+          <div class="node done"><b>代拍：价目表 min~max <span class="pill p-done">已有</span></b><small>每行都有最低/最高，AI 只能在区间里还价，甩区间会被拦。</small></div>
+          <div class="node ask"><b>纸质票：只有"至少赚 X" <span class="pill p-ask">待定</span></b><small>没有"最低售价"这个概念，你说的最低价要落到哪个字段要定。</small></div>
+          <div class="node new"><b>预算低于最低价 <span class="pill p-new">这次</span></b><small>不再装成"刚好在预算内"，直接说"最低就是这个数"。</small></div>
+          <div class="node done"><b>自有票优先 <span class="pill p-done">已有</span></b><small>排序里自有票永远压在群里报价前面，命中不了就不拿它凑数。</small></div>
+        </div>
+      </div>
+
+      <div class="lane">
+        <div class="top">第四层 · 生效与验收</div>
+        <div class="body">
+          <div class="node done"><b>保存即生效 <span class="pill p-done">已有</span></b><small>每轮对话都重新读库，不用重启服务。</small></div>
+          <div class="node new"><b>10 条回归用例 <span class="pill p-new">这次</span></b><small>问价/追问/质疑/清单/无票/预算/砍价，一条条跑。</small></div>
+          <div class="node done"><b>工作日志 + git tag <span class="pill p-done">已有</span></b><small>五个账号共读一份日志，改前留回滚点。</small></div>
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- ============ 原型 ============ -->
+  <section id="proto">
+    <h2><span class="no">2</span>页面原型：AI 总控，从上到下五块</h2>
+    <p class="lead">蓝色实线框是这次要新加的，其余是你现在已经有的。目标：跟 AI 有关的东西，全在这一页，不用到处翻。</p>
+
+    <div class="frame">
+      <div class="bar"><i class="dot"></i><i class="dot"></i><i class="dot"></i><span>系统设置 / AI 总控</span></div>
+      <div class="canvas">
+
+        <div class="wire">
+          <div class="wt">① AI 连接 <i>已有</i></div>
+          <div class="row">
+            <div>
+              <div class="field">服务商：DeepSeek ▾</div>
+              <div class="field">接口地址：https://api.deepseek.com/v1</div>
+            </div>
+            <div>
+              <div class="field">模型：deepseek-chat　[拉取模型列表]</div>
+              <div class="field">API Key：sk-••••••••（留空不改）</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="wire">
+          <div class="wt">② 补充说明（Word / 自由文本） <i>已有</i></div>
+          <div class="field area">例如：票面 1688/988/788 是面值不是售价；客户问有哪些票面就照清单说……</div>
+          <div class="btnrow"><span class="btn ghost">上传 Word 规则文档</span><span class="btn">保存全局配置</span></div>
+        </div>
+
+        <div class="wire new">
+          <div class="wt"><em>新增</em>③ 红线词 · 说出口就要赔钱或违规 <i>改完保存，下一轮对话就生效</i></div>
+          <div style="font-size:12.5px;color:#8b97a8;margin-bottom:6px">系统内置（锁定，删不掉，只用来让你知道它在拦什么）</div>
+          <div class="chips">
+            <span class="chip lock">成本</span><span class="chip lock">进价</span><span class="chip lock">拿货价</span>
+            <span class="chip lock">同行价</span><span class="chip lock">加价</span><span class="chip lock">毛利</span>
+            <span class="chip lock">利润</span><span class="chip lock">票源</span><span class="chip lock">就剩一张</span>
+            <span class="chip lock">手机号</span><span class="chip lock">微信号</span><span class="chip lock">加微信</span>
+            <span class="chip lock">身份证</span>
+          </div>
+          <div style="font-size:12.5px;color:#8b97a8;margin:10px 0 6px">你自己加（逗号或换行分隔，可删可改）</div>
+          <div class="field area" style="color:#2a3a52">微信, QQ, 手机, 电话, 支付宝, 银行卡, 转账, 红包, 二维码, 保证有票, 百分百, 保真, 包退包换, 定金, 押金</div>
+          <div style="font-size:12px;color:#8b97a8">命中任意一个 → 这整句作废，退回票务系统算好的原话。宁可句子生硬，也不让客户看到红线词。</div>
+        </div>
+
+        <div class="wire new">
+          <div class="wt"><em>新增</em>④ 思考示范 <i>只读，一大段，教它怎么想</i></div>
+          <div class="field area" style="color:#2a3a52;line-height:1.9">
+            客户说："21号的980还有吗"<br>
+            先想：① 他要 21 号、980 票面，在问有没有、顺便问价；② 去【本次报价】里找 21 号 980；③ 有就报那个数、说清位置；没有就直说没看到，再问他要不要换档。<br>
+            你回："21号980的暂时没看到，21号别的档还有，要不要我帮你看看？"<br>
+            <span style="color:#8b97a8">（示范里一个价格数字都没有——价格只能来自本次报价。参考话术只是事实来源，整句照发等于没干活。）</span>
+          </div>
+        </div>
+
+        <div class="wire">
+          <div class="wt">⑤ 主规则书 · 所有账号默认继承 <i>已有</i></div>
+          <div class="row">
+            <div>
+              <div class="field">它是谁：闲鱼上一个真实卖演出票的票务……</div>
+              <div class="field">怎么说话：说话像微信上打字，口语、简短……</div>
+              <div class="field">每句话字数：40　━━●━━━━</div>
+            </div>
+            <div>
+              <div class="field">行为准则：引导下单 / 一次一问 / 去掉客服腔 / 不重复 / 砍价 / 跑题 / 表情 / 称呼</div>
+              <div class="field">额外交代（一行一条）</div>
+              <div class="field">跟它聊，改规则 →　[采纳为规则]</div>
+            </div>
+          </div>
+          <div style="font-size:12px;color:#8b97a8;margin-top:8px">说明：原来这里的"不许出现的词"跟新的红线词是两套，容易打架。建议合成一套——就是上面的 ③。</div>
+        </div>
+
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 三条改动 ============ -->
+  <section id="change">
+    <h2><span class="no">3</span>要动的就这三处，每处都写清楚动了什么</h2>
+    <p class="lead">三处都是小手术，都不碰报价计算。价格永远来自票务系统，AI 只负责把句子说顺。</p>
+
+    <div class="change">
+      <h3><span class="n">1</span>红线词搬进后台，看得见、改得了、立刻生效</h3>
+      <dl class="kv">
+        <dt>现在</dt><dd>词表写死在代码里，后台没入口。你能看到"不许出现的词"那一栏，是另一套，上限 50 个、每词最多 12 字。</dd>
+        <dt>改成</dt><dd>代码里只留一批"删不掉"的硬红线；其余放到 AI 总控一个输入框里，存在数据库，保存后下一轮对话生效，不用重启。</dd>
+        <dt>为什么</dt><dd>你以后要加"发票""押金""保真"这类词，不用再找我改代码。</dd>
+        <dt>风险</dt><dd>命中就退回模板，句子会变生硬。所以词表别贪多，只放"说了就出事"的。</dd>
+      </dl>
+    </div>
+
+    <div class="change">
+      <h3><span class="n">2</span>加一条思考示范，教它"先想再写"</h3>
+      <dl class="kv">
+        <dt>现在</dt><dd>规则里写了"不许照抄参考话术"，但没告诉它不照抄该怎么做，模型就挑最像的那句发出去。</dd>
+        <dt>改成</dt><dd>给一条示范：看到客户这句话 → 先判断意图 → 去本次报价里取事实 → 自己组句。示范里故意不写价格数字，防止它把示范里的价格抄走。</dd>
+        <dt>为什么</dt><dd>这就是你说的"它会思考、会润色"，而不是花钱买复读机。</dd>
+        <dt>风险</dt><dd>示范太像模板，它又会照着抄。所以示范写的是"思路"，不是"话术"。</dd>
+      </dl>
+    </div>
+
+    <div class="change">
+      <h3><span class="n">3</span>预算低于最低价时，老实说"最低就这个数"</h3>
+      <dl class="kv">
+        <dt>现在</dt><dd>客户说"预算 1000 以内"，系统照样报 ¥1200，看起来像没听懂预算，也像在硬卖。</dd>
+        <dt>改成</dt><dd>识别到预算 <b>低于</b> 能出的最低价时，换一句话：<code>这个预算有点紧，我这边最低就是 ¥1,200 一张，再低做不了，您看要不要？</code></dd>
+        <dt>为什么</dt><dd>1200 是你的成本底线，不能降，但可以说明白。客户要的是"你到底能不能做"，不是"你假装听见了"。</dd>
+        <dt>风险</dt><dd>无。只是换措辞，价格还是票务系统算的那个数。</dd>
+      </dl>
+    </div>
+
+    <div class="change" style="border-color:#bfe6d4;background:#f7fdfa">
+      <h3><span class="n">+</span>顺带说清两件你问的事</h3>
+      <dl class="kv">
+        <dt>自有票</dt><dd>已经是优先的：排序里自有票直接加 100 分、永远压在同行的报价前面；而且日期/票面/区域对不上就当它不存在，绝不拿它去凑一个看着像的价。<b>这条不用改。</b></dd>
+        <dt>会不会太散</dt><dd>你的判断对了一半：后台确实是拼好一条完整提示词再给 AI 的，不是让它自己满世界翻。但"你在哪改"确实散——所以这次把 AI 相关的全收进总控这一页，商品档案只留"这个商品是什么票"，规则只留"怎么说话"。</dd>
+      </dl>
+    </div>
+  </section>
+
+  <!-- ============ 待确认 ============ -->
+  <section id="ask">
+    <h2><span class="no">4</span>要你拍板的四件事（回我序号就行）</h2>
+    <p class="lead">这四条定了我才动手，不然改完还得返工。</p>
+
+    <div class="q">
+      <h3>Q1 · 纸质票的"最低价"，你想怎么设？</h3>
+      <p>现在纸质票只有"至少赚 X 元 + 加价 15%"，没有"最低卖多少钱"这个概念。</p>
+      <div class="opt rec"><span class="box"></span><span class="txt"><b>A. 沿用"至少赚 X"</b>：每个模板填一个最少赚多少，改一个数就行，不用新功能。</span></div>
+      <div class="opt"><span class="box"></span><span class="txt"><b>B. 每个模板再加一个"最低售价"</b>：比如这场最低 800，低于 800 一律不报。更准，但要加字段、加页面。</span></div>
+      <div class="opt"><span class="box"></span><span class="txt"><b>C. 先不动</b>：等这轮 AI 改完看效果再说。</span></div>
+    </div>
+
+    <div class="q">
+      <h3>Q2 · 红线词命中之后，退回模板可以吗？</h3>
+      <p>命中红线词，最稳的做法是整句作废、发票务系统算好的原话。缺点是那句话会比较生硬。</p>
+      <div class="opt rec"><span class="box"></span><span class="txt"><b>A. 可以，安全第一</b>：宁可生硬，不能让客户看到"微信""成本"这种词。</span></div>
+      <div class="opt"><span class="box"></span><span class="txt"><b>B. 先让它重写一次</b>：把红线词删掉重说一遍，还不行才退回模板。多花一次 token。</span></div>
+    </div>
+
+    <div class="q">
+      <h3>Q3 · 内置那批硬红线（成本/进价/票源/就剩一张…）要不要也允许你改？</h3>
+      <div class="opt rec"><span class="box"></span><span class="txt"><b>A. 锁死，只读</b>：这几个词一旦放出来就是赔钱或违规，不给删。</span></div>
+      <div class="opt"><span class="box"></span><span class="txt"><b>B. 全放开</b>：所有词都能改，你自己负责。</span></div>
+    </div>
+
+    <div class="q">
+      <h3>Q4 · 原来规则书里那个"不许出现的词"输入框，怎么处理？</h3>
+      <div class="opt rec"><span class="box"></span><span class="txt"><b>A. 合并成一个</b>：老的框下线，统一用新的红线词，免得两套打架。</span></div>
+      <div class="opt"><span class="box"></span><span class="txt"><b>B. 保留两个</b>：老的按账号生效，新的全账号生效。</span></div>
+    </div>
+  </section>
+
+  <footer>这是方案稿，代码一行没动（试改的已撤回）。确认后我按这个改，改完提交 git、打回滚 tag、写工作日志。</footer>
+</main>
+
+</body>
+</html>

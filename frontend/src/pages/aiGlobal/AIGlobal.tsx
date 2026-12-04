@@ -3,7 +3,9 @@
  * 账号页只留开关、介入档位、补充规则和时间段。
  */
 import { useEffect, useRef, useState } from 'react'
-import { Bot, Check, FileText, KeyRound, Loader2, Save, Send, Sparkles, Upload } from 'lucide-react'
+import {
+  Bot, Check, FileText, KeyRound, Loader2, RotateCcw, Save, Send, ShieldAlert, Sparkles, Upload,
+} from 'lucide-react'
 import {
   chatGlobalRules, getGlobalAI, listGlobalModels, saveGlobalAI, uploadGlobalRules,
   type GlobalAIConfig,
@@ -52,6 +54,8 @@ export function AIGlobal() {
   const [model, setModel] = useState('')
   const [apiKey, setApiKey] = useState('')
   const [rules, setRules] = useState('')
+  const [bannedWords, setBannedWords] = useState('')
+  const [defaultBanned, setDefaultBanned] = useState<string[]>([])
   const [playbook, setPlaybook] = useState<Record<string, any> | null>(null)
   const [catalog, setCatalog] = useState<GlobalAIConfig['catalog'] | null>(null)
   const [models, setModels] = useState<string[]>([])
@@ -73,6 +77,8 @@ export function AIGlobal() {
         setBaseUrl(data.base_url)
         setModel(data.model_name)
         setRules(data.rules)
+        setBannedWords((data.banned_words || []).join('\n'))
+        setDefaultBanned(data.default_banned_words || [])
         setCatalog(data.catalog)
         setPlaybook(
           data.playbook && Object.keys(data.playbook).length
@@ -93,6 +99,7 @@ export function AIGlobal() {
       const message = await saveGlobalAI({
         enabled, provider_type: provider, base_url: baseUrl, model_name: model,
         api_key: apiKey, rules, playbook: playbook || {},
+        banned_words: bannedWords.split(/[\n,，、;；]+/).map((s) => s.trim()).filter(Boolean),
       })
       setApiKey('')
       const fresh = await getGlobalAI()
@@ -253,6 +260,54 @@ export function AIGlobal() {
         </section>
       </div>
 
+      <section className="rounded-xl border border-amber-200 dark:border-amber-900/50 bg-amber-50/40 dark:bg-amber-950/20 p-5 space-y-3">
+        <div className="flex items-center justify-between">
+          <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-2">
+            <ShieldAlert className="w-4 h-4 text-amber-600" /> 红线词 · 说出口就要赔钱或违规
+          </h3>
+          <button
+            type="button"
+            onClick={() => setBannedWords(defaultBanned.join('\n'))}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-600 px-2.5 py-1 text-[11px] text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700"
+          >
+            <RotateCcw className="w-3 h-3" /> 恢复默认词表
+          </button>
+        </div>
+        <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+          AI 回复里只要出现下面任意一个词，这句话整句作废，直接改成票务系统算好的原话发出去。
+          闲鱼规则变了就自己加、自己删，保存后<strong>下一轮对话就生效</strong>，不用重启。
+          一行一个词，别写整句（最多 20 个字一个词）。
+        </p>
+        <textarea
+          value={bannedWords}
+          onChange={(e) => setBannedWords(e.target.value)}
+          rows={8}
+          className="input-ios w-full resize-y text-xs leading-relaxed"
+          placeholder={'成本\n进价\n票源\n微信\n手机号\n身份证\n保证有票'}
+        />
+        <div className="flex flex-wrap gap-1.5">
+          {defaultBanned.slice(0, 40).map((word) => (
+            <button
+              key={word}
+              type="button"
+              onClick={() => setBannedWords((prev) => (prev.split(/[\n,，、]+/).map((s) => s.trim()).includes(word) ? prev : (prev.trim() ? prev.trimEnd() + '\n' + word : word)))}
+              className="rounded-full border border-amber-200 dark:border-amber-800 bg-white/70 dark:bg-slate-800/60 px-2 py-0.5 text-[11px] text-amber-800 dark:text-amber-300 hover:border-amber-400"
+            >
+              + {word}
+            </button>
+          ))}
+        </div>
+        <button
+          type="button"
+          onClick={handleSave}
+          disabled={saving}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+        >
+          {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+          保存全局配置
+        </button>
+      </section>
+
       <section className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/40 p-5 space-y-3">
         <div className="flex items-center gap-2">
           <Bot className="w-4 h-4 text-emerald-500" />
@@ -330,15 +385,6 @@ export function AIGlobal() {
                     extra_rules: e.target.value.split('\n').map((s) => s.trim()).filter(Boolean),
                   })}
                   className="input-ios w-full resize-y text-xs leading-relaxed" />
-              </div>
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-slate-600 dark:text-slate-300">不许出现的词（逗号分隔）</label>
-                <input value={(playbook.banned_phrases || []).join('、')}
-                  onChange={(e) => setPlaybook({
-                    ...playbook,
-                    banned_phrases: e.target.value.split(/[,，、]/).map((s) => s.trim()).filter(Boolean),
-                  })}
-                  className="input-ios w-full text-xs" />
               </div>
             </div>
           </div>

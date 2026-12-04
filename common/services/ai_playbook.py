@@ -22,6 +22,62 @@ MAX_BANNED_LEN = 12
 MIN_CHARS = 20
 MAX_CHARS = 160
 
+# 红线词默认值：开箱就能拦，但全部可在「AI 总控」里改。
+# 闲鱼规则常变，所以不锁死——只留一份默认值，后台有「恢复默认」按钮。
+DEFAULT_BANNED_WORDS: List[str] = [
+    # 成本与内部信息
+    "成本", "进价", "拿货价", "同行价", "加价", "毛利", "利润", "内部价", "票源",
+    # 报价里没确认过的稀缺话术
+    "就这一张", "就剩一张", "只剩一张", "仅剩一张", "最后一张",
+    # 站外引流红线
+    "微信", "微信号", "加微信", "留个微信", "手机", "手机号", "电话",
+    "QQ", "qq", "支付宝", "银行卡", "转账", "红包", "二维码", "身份证",
+    # 承诺类：说了等于给自己挖坑
+    "保证有票", "百分百", "保真", "包退包换",
+]
+
+MAX_GLOBAL_BANNED = 200
+MAX_GLOBAL_BANNED_LEN = 20
+
+
+def normalize_banned_words(raw: Any, limit: int = MAX_GLOBAL_BANNED) -> List[str]:
+    """把「逗号/顿号/换行分隔的文本」或列表，统一成干净的去重词表。"""
+    if raw is None:
+        return []
+    items: List[str] = []
+    if isinstance(raw, str):
+        text = raw.replace("\r", "\n")
+        for sep in ("，", "、", "；", ";", "\n"):
+            text = text.replace(sep, ",")
+        items = text.split(",")
+    elif isinstance(raw, (list, tuple, set)):
+        items = [str(chunk) for chunk in raw]
+    else:
+        items = [str(raw)]
+
+    seen = set()
+    out: List[str] = []
+    for item in items:
+        word = str(item or "").strip()
+        if not word or len(word) > MAX_GLOBAL_BANNED_LEN or word in seen:
+            continue
+        seen.add(word)
+        out.append(word)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def banned_word_hit(text: str, words: Any) -> Optional[str]:
+    """正文里命中任一红线词就返回那个词；没命中返回 None。"""
+    body = str(text or "")
+    if not body:
+        return None
+    for word in normalize_banned_words(words):
+        if word in body:
+            return word
+    return None
+
 DEFAULT_IDENTITY = (
     "你是闲鱼上一个真实卖演出票的票务，自己手里有票、也在同行群里调票。"
 )

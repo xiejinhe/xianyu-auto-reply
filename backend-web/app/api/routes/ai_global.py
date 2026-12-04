@@ -16,10 +16,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api import deps
 from common.models.user import User
 from common.schemas.common import ApiResponse
-from common.services.ai_playbook import normalize_playbook, rules_catalog
+from common.services.ai_playbook import (
+    DEFAULT_BANNED_WORDS,
+    normalize_banned_words,
+    normalize_playbook,
+    rules_catalog,
+)
 from common.services.ai_provider_service import chat_with_ai_ex, fetch_ai_model_list
 from common.services.docx_text import extract_docx_text
 from common.services.global_ai import (
+    GLOBAL_AI_BANNED_WORDS,
     GLOBAL_AI_BASE_URL,
     GLOBAL_AI_ENABLED,
     GLOBAL_AI_KEY,
@@ -57,6 +63,8 @@ class SavePayload(BaseModel):
     api_key: str = ""
     rules: str = ""
     playbook: Dict[str, Any] = {}
+    # 不传（None）= 不改红线词；传了才覆盖，避免老前端一点保存就把词表清空
+    banned_words: Optional[list[str]] = None
 
 
 class ChatPayload(BaseModel):
@@ -108,6 +116,8 @@ async def get_global_ai(
             "rules": cfg.get(GLOBAL_AI_RULES, ""),
             "rules_filename": cfg.get(GLOBAL_AI_RULES_FILE, ""),
             "playbook": load_global_playbook(cfg),
+            "banned_words": normalize_banned_words(cfg.get(GLOBAL_AI_BANNED_WORDS)),
+            "default_banned_words": list(DEFAULT_BANNED_WORDS),
             "catalog": rules_catalog(),
         },
     )
@@ -132,6 +142,9 @@ async def save_global_ai(
     # Key 留空 = 不修改，避免掩码写回去
     if payload.api_key.strip():
         values[GLOBAL_AI_KEY] = payload.api_key.strip()
+    if payload.banned_words is not None:
+        words = normalize_banned_words(payload.banned_words)
+        values[GLOBAL_AI_BANNED_WORDS] = ",".join(words)
     await set_global_ai_values(session, values)
     return ApiResponse(success=True, message="全局配置已保存，所有账号下一轮就生效")
 
