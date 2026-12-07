@@ -1740,7 +1740,12 @@ class AutoReplyService:
             if mode == "full":
                 return True
             # 只报价 / 报价+引导：只在问价或明确要买时开口
-            return is_price_inquiry(message) or is_buy_intent(message)
+            return (
+                is_price_inquiry(message)
+                or is_buy_intent(message)
+                # 客户纯追问位置 AI 也会接（反问位置），桥别抢发模板
+                or engine.detect_position_ask(message)
+            )
         except Exception as e:
             logger.debug(f"【{self.cookie_id}】AI 介入判断失败，按不介入处理: {e}")
             return False
@@ -3006,6 +3011,7 @@ class AutoReplyService:
                     is_price_inquiry(send_message)
                     or is_buy_intent(send_message)
                     or _slot_followup
+                    or ai_engine.detect_position_ask(send_message)
                 ):
                     logger.info(
                         f"【{self.cookie_id}】AI 介入档位={ai_chat_mode}，非问价消息不接: {send_message[:24]}"
