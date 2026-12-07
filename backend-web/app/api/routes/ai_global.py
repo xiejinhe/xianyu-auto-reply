@@ -27,7 +27,12 @@ from common.services.docx_text import extract_docx_text
 from common.services.global_ai import (
     GLOBAL_AI_BANNED_WORDS,
     GLOBAL_AI_BASE_URL,
+    GLOBAL_AI_CASES,
+    GLOBAL_AI_CONFIRM_ENABLED,
+    GLOBAL_AI_CONFIRM_MIN_QTY,
+    GLOBAL_AI_CONFIRM_MIN_TOTAL,
     GLOBAL_AI_ENABLED,
+    GLOBAL_AI_FAQ,
     GLOBAL_AI_KEY,
     GLOBAL_AI_MODEL,
     GLOBAL_AI_PLAYBOOK,
@@ -35,8 +40,12 @@ from common.services.global_ai import (
     GLOBAL_AI_RULES,
     GLOBAL_AI_RULES_FILE,
     load_global_ai,
+    load_global_cases,
+    load_global_faq,
     load_global_playbook,
     mask_key,
+    normalize_cases,
+    normalize_faq,
 )
 from common.services.system_setting_bridge import set_global_ai_values
 
@@ -65,6 +74,13 @@ class SavePayload(BaseModel):
     playbook: Dict[str, Any] = {}
     # 不传（None）= 不改红线词；传了才覆盖，避免老前端一点保存就把词表清空
     banned_words: Optional[list[str]] = None
+    # 固定问答：不传就不覆盖
+    faq: Optional[list[dict]] = None
+    # 沙盒收集回来的回归用例：不传就不覆盖
+    cases: Optional[list[dict]] = None
+    confirm_high_value: Optional[bool] = None
+    confirm_min_qty: Optional[int] = None
+    confirm_min_total: Optional[int] = None
 
 
 class ChatPayload(BaseModel):
@@ -128,6 +144,11 @@ async def get_global_ai(
             "rules_filename": cfg.get(GLOBAL_AI_RULES_FILE, ""),
             "playbook": load_global_playbook(cfg),
             "banned_words": normalize_banned_words(cfg.get(GLOBAL_AI_BANNED_WORDS)),
+            "faq": load_global_faq(cfg),
+            "cases": load_global_cases(cfg),
+            "confirm_high_value": str(cfg.get(GLOBAL_AI_CONFIRM_ENABLED, "false")).lower() in ("true", "1", "yes", "on"),
+            "confirm_min_qty": cfg.get(GLOBAL_AI_CONFIRM_MIN_QTY, "5"),
+            "confirm_min_total": cfg.get(GLOBAL_AI_CONFIRM_MIN_TOTAL, "5000"),
             "default_banned_words": list(DEFAULT_BANNED_WORDS),
             "catalog": rules_catalog(),
         },
@@ -156,6 +177,16 @@ async def save_global_ai(
     if payload.banned_words is not None:
         words = normalize_banned_words(payload.banned_words)
         values[GLOBAL_AI_BANNED_WORDS] = ",".join(words)
+    if payload.faq is not None:
+        values[GLOBAL_AI_FAQ] = json.dumps(normalize_faq(payload.faq), ensure_ascii=False)
+    if payload.cases is not None:
+        values[GLOBAL_AI_CASES] = json.dumps(normalize_cases(payload.cases), ensure_ascii=False)
+    if payload.confirm_high_value is not None:
+        values[GLOBAL_AI_CONFIRM_ENABLED] = "true" if payload.confirm_high_value else "false"
+    if payload.confirm_min_qty is not None:
+        values[GLOBAL_AI_CONFIRM_MIN_QTY] = str(int(payload.confirm_min_qty))
+    if payload.confirm_min_total is not None:
+        values[GLOBAL_AI_CONFIRM_MIN_TOTAL] = str(int(payload.confirm_min_total))
     await set_global_ai_values(session, values)
     return ApiResponse(success=True, message="全局配置已保存，所有账号下一轮就生效")
 

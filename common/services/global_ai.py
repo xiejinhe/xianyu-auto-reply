@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Dict, List
 
 from sqlalchemy import select
@@ -30,6 +31,11 @@ GLOBAL_AI_RULES_FILE = "ai.global_rules_filename"
 GLOBAL_AI_ENABLED = "ai.global_enabled"
 GLOBAL_AI_PLAYBOOK = "ai.global_playbook"
 GLOBAL_AI_BANNED_WORDS = "ai.global_banned_words"
+GLOBAL_AI_FAQ = "ai.global_faq"
+GLOBAL_AI_CASES = "ai.global_regression_cases"
+GLOBAL_AI_CONFIRM_ENABLED = "ai.global_confirm_high_value"
+GLOBAL_AI_CONFIRM_MIN_QTY = "ai.global_confirm_min_qty"
+GLOBAL_AI_CONFIRM_MIN_TOTAL = "ai.global_confirm_min_total"
 
 GLOBAL_AI_SETTING_KEYS: tuple[str, ...] = (
     GLOBAL_AI_KEY,
@@ -41,6 +47,11 @@ GLOBAL_AI_SETTING_KEYS: tuple[str, ...] = (
     GLOBAL_AI_ENABLED,
     GLOBAL_AI_PLAYBOOK,
     GLOBAL_AI_BANNED_WORDS,
+    GLOBAL_AI_FAQ,
+    GLOBAL_AI_CASES,
+    GLOBAL_AI_CONFIRM_ENABLED,
+    GLOBAL_AI_CONFIRM_MIN_QTY,
+    GLOBAL_AI_CONFIRM_MIN_TOTAL,
 )
 
 GLOBAL_AI_DEFAULT_SETTINGS: Dict[str, tuple[str, str]] = {
@@ -56,6 +67,11 @@ GLOBAL_AI_DEFAULT_SETTINGS: Dict[str, tuple[str, str]] = {
         ",".join(DEFAULT_BANNED_WORDS),
         "全局红线词：AI 回复里出现就整句作废、回退票务原文（可在 AI 总控里改）",
     ),
+    GLOBAL_AI_FAQ: ("[]", "固定问答：命中关键词直接回指定话术，不调模型（取票/真假等）"),
+    GLOBAL_AI_CASES: ("[]", "从沙盒试聊收集回来的回归用例"),
+    GLOBAL_AI_CONFIRM_ENABLED: ("false", "大额/多张回复发前人工确认开关（默认关）"),
+    GLOBAL_AI_CONFIRM_MIN_QTY: ("5", "触发人工确认的最小张数"),
+    GLOBAL_AI_CONFIRM_MIN_TOTAL: ("5000", "触发人工确认的最小总价"),
 }
 
 
@@ -163,6 +179,50 @@ def diff_playbook(global_pb: Any, candidate: Any) -> Dict[str, Any]:
     return out
 
 
+def normalize_faq(value: Any) -> List[Dict[str, Any]]:
+    """规整固定问答表：[{keywords:[...], answer:"..."}]，非法条目丢弃。"""
+    raw = value
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except Exception:
+            return []
+    if not isinstance(raw, list):
+        return []
+    out: List[Dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        keywords = item.get("keywords") or item.get("keyword") or []
+        if isinstance(keywords, str):
+            keywords = [k.strip() for k in re.split(r"[,，、\n]", keywords) if k.strip()]
+        keywords = [str(k).strip() for k in keywords if str(k).strip()]
+        answer = str(item.get("answer") or "").strip()
+        if keywords and answer:
+            out.append({"keywords": keywords, "answer": answer[:200]})
+    return out[:50]
+
+
+def load_global_faq(global_settings: Dict[str, Any]) -> List[Dict[str, Any]]:
+    return normalize_faq((global_settings or {}).get(GLOBAL_AI_FAQ))
+
+
+def normalize_cases(value: Any) -> List[Dict[str, Any]]:
+    raw = value
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except Exception:
+            return []
+    if not isinstance(raw, list):
+        return []
+    return [item for item in raw if isinstance(item, dict)][:200]
+
+
+def load_global_cases(global_settings: Dict[str, Any]) -> List[Dict[str, Any]]:
+    return normalize_cases((global_settings or {}).get(GLOBAL_AI_CASES))
+
+
 def render_global_rules_block(text: str) -> str:
     """把老板写的全局补充说明拼成 prompt 区块；空规则不拼。"""
     content = str(text or "").strip()
@@ -211,6 +271,18 @@ def merge_global_into_settings(
     merged["global_banned_words"] = normalize_banned_words(
         global_settings.get(GLOBAL_AI_BANNED_WORDS)
     )
+    merged["global_faq"] = load_global_faq(global_settings)
+    merged["confirm_high_value"] = str(
+        global_settings.get(GLOBAL_AI_CONFIRM_ENABLED, "false") or "false"
+    ).strip().lower() in ("true", "1", "yes", "on")
+    for target, key in (
+        ("confirm_min_qty", GLOBAL_AI_CONFIRM_MIN_QTY),
+        ("confirm_min_total", GLOBAL_AI_CONFIRM_MIN_TOTAL),
+    ):
+        try:
+            merged[target] = int(float(global_settings.get(key) or 0))
+        except (TypeError, ValueError):
+            merged[target] = 0
     if global_pb or not (account_settings or {}).get("ai_playbook"):
         merged["ai_playbook"] = merge_playbook(global_pb, _override_of(account_settings))
     return merged

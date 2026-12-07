@@ -1031,6 +1031,8 @@ class AutoReplyService:
                 sent = bool(send_results) and all(
                     bool(r.get("success")) for r in send_results
                 )
+                if send_results and send_results[0].get("mode") == "pending_confirm":
+                    log_payload["decision_reason"] = "pending_confirm"
                 log_payload["process_status"] = "success" if sent else "failed"
                 log_payload["decision_reason"] = (
                     "ticket_bridge_sent" if sent else "ticket_bridge_send_failed"
@@ -1691,6 +1693,65 @@ class AutoReplyService:
             _self_echo.pop(key, None)
         return any(s == t for s, _ in alive)
 
+    async def _hold_for_confirmation(
+        self, text: str, chat_id: str, send_user_id: str, item_id: str = ""
+    ) -> bool:
+        """大额/多张回复先入人工确认队列，返回 True 表示本次不要真发。
+
+        开关默认关闭；只有老板在 AI 总控打开并设了阈值才生效。
+        这里只解析回复文本里的数字，不改报价、不改闸门。
+        """
+        try:
+            import re
+            from sqlalchemy import text as sa_text
+            from common.services.global_ai import (
+                GLOBAL_AI_CONFIRM_ENABLED,
+                GLOBAL_AI_CONFIRM_MIN_QTY,
+                GLOBAL_AI_CONFIRM_MIN_TOTAL,
+                load_global_ai,
+            )
+
+            async with async_session_maker() as s:
+                cfg = await load_global_ai(s)
+                enabled = str(cfg.get(GLOBAL_AI_CONFIRM_ENABLED, "false")).strip().lower() in (
+                    "true", "1", "yes", "on"
+                )
+                if not enabled:
+                    return False
+                min_qty = int(float(cfg.get(GLOBAL_AI_CONFIRM_MIN_QTY) or 5))
+                min_total = int(float(cfg.get(GLOBAL_AI_CONFIRM_MIN_TOTAL) or 5000))
+                qty_match = re.search(r"(\d+)\s*(?:张|个|连)", text or "")
+                qty = int(qty_match.group(1)) if qty_match else 0
+                nums = [int(x) for x in re.findall(r"(?<!\d)(\d{3,6})(?!\d)", text or "")]
+                hit = ""
+                if qty >= min_qty > 0:
+                    hit = f"qty>={min_qty}"
+                elif any(n >= min_total > 0 for n in nums):
+                    hit = f"total>={min_total}"
+                if not hit:
+                    return False
+                await s.execute(
+                    sa_text(
+                        "INSERT INTO xy_ai_pending_confirm "
+                        "(account_id, chat_id, to_user_id, item_id, reply_text, hit_rule, status) "
+                        "VALUES (:account_id, :chat_id, :to_user_id, :item_id, :reply_text, :hit_rule, 'pending')"
+                    ),
+                    {
+                        "account_id": str(self.cookie_id or ""),
+                        "chat_id": str(chat_id or ""),
+                        "to_user_id": str(send_user_id or ""),
+                        "item_id": str(item_id or ""),
+                        "reply_text": str(text or "")[:1000],
+                        "hit_rule": hit,
+                    },
+                )
+                await s.commit()
+            logger.info(f"【{self.cookie_id}】{hit} 命中人工确认，回复已入队，暂不发送")
+            return True
+        except Exception as exc:
+            logger.warning(f"【{self.cookie_id}】人工确认入队失败，按原逻辑发送: {exc}")
+            return False
+
     async def _send_text_with_separator(
         self,
         websocket,
@@ -1708,7 +1769,10 @@ class AutoReplyService:
         """
         import asyncio
         send_results: List[Dict[str, Any]] = []
-         
+
+        if await self._hold_for_confirmation(text, chat_id, send_user_id):
+            return [{"success": False, "mode": "pending_confirm", "error_message": "等待人工确认"}]
+
         # 检查是否包含分隔符
         if '######' in text:
             messages = [msg.strip() for msg in text.split('######') if msg.strip()]

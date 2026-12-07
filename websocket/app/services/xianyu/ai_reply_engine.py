@@ -250,6 +250,33 @@ class AIReplyEngine:
             if persona:
                 parts.append("【人设与说话风格（必须遵守）】\n" + persona.strip())
 
+        # 本轮意图与槽位：只帮模型听懂客户在问哪天、哪个票面、几张，
+        # 绝不是价格来源；客户没说的不要自己补。
+        _kb_faces: Any = []
+        if isinstance(ticket_quote, dict):
+            _kb = ticket_quote.get("knowledge")
+            if isinstance(_kb, dict):
+                _kb_faces = _kb.get("faces") or []
+        slots = self.extract_slots(question, _kb_faces)
+        slot_bits = []
+        if slots["days"]:
+            slot_bits.append("日期：" + "、".join(f"{d}号" for d in slots["days"]))
+        if slots["faces"]:
+            slot_bits.append("票面：" + "、".join(str(f) for f in slots["faces"]))
+        if slots["qty"]:
+            slot_bits.append(f"数量：{slots['qty']}张")
+        if slots["area"]:
+            slot_bits.append("区域：" + slots["area"])
+        if slot_bits or intent != "default":
+            block = "【本轮意图与槽位（只用来理解客户，不是价格）】\n意图：" + intent
+            if slot_bits:
+                block += "\n" + "\n".join(slot_bits)
+            block += "\n客户没说的日期/票面不要自己补。"
+            parts.append(block)
+        hint = self.INTENT_HINTS.get(intent)
+        if hint:
+            parts.append("【这一轮怎么接】\n" + hint)
+
         notes = str(account_notes or "").strip()
         if notes:
             parts.append("【这个账号的补充规则（只对这个账号生效）】\n" + notes)
@@ -615,44 +642,96 @@ class AIReplyEngine:
         async with self._chat_locks_lock:
             await self._cleanup_expired_chat_locks()
     
+    # 意图分类的少量示例：只用来把客户问句分流，不产生任何价格数字。
+    INTENT_SAMPLES = (
+        ("catalog", "都有什么票面啊 / 有哪些档位 / 什么票价"),
+        ("availability", "20号还有票吗 / 980有吗 / 能出吗"),
+        ("bargain", "能便宜点吗 / 800卖不卖 / 最低多少"),
+        ("price", "20号980多少钱 / 1680一张什么价"),
+        ("tech", "怎么用 / 参数 / 说明书"),
+    )
+    INTENT_HINTS = {
+        "catalog": "客户问票面/清单：按【票务常识】列全，不报价格，最后只问一句哪天/哪档。",
+        "availability": "客户问有没有：只看【本次报价】，没有就如实说没看到，只问一句缺的信息。",
+        "bargain": "客户砍价：守住【本次报价】一个数，不降价、不甩区间、不说内部词。",
+        "vague": "客户没说清：只反问缺的那一项，不报价。",
+    }
+
     def detect_intent(self, message: str, cookie_id: str) -> str:
-        """检测用户消息意图（基于关键词的本地检测）
-        
-        Args:
-            message: 用户消息
-            cookie_id: 账号ID
-            
+        """检测用户消息意图（本地关键词，零模型成本）。
+
         Returns:
-            意图类型: price/tech/default
+            catalog / availability / bargain / price / tech / vague / default
         """
         try:
-            msg_lower = message.lower()
-            
-            # 价格相关关键词
-            price_keywords = [
-                "便宜", "优惠", "刀", "降价", "价格", "多少钱",
-                "能少", "还能", "最低", "底价", "实诚价", "到100", "能到",
-                "包个邮"
-            ]
-            if any(kw in msg_lower for kw in price_keywords):
-                logger.debug(f"【{cookie_id}】本地意图检测: price ({message[:20]}...)")
-                return "price"
-            
-            # 技术相关关键词
-            tech_keywords = [
-                "怎么用", "参数", "坏了", "故障", "设置", "说明书",
-                "功能", "用法", "教程", "驱动"
-            ]
-            if any(kw in msg_lower for kw in tech_keywords):
-                logger.debug(f"【{cookie_id}】本地意图检测: tech ({message[:20]}...)")
-                return "tech"
-            
-            logger.debug(f"【{cookie_id}】本地意图检测: default ({message[:20]}...)")
-            return "default"
-            
+            msg_lower = str(message or "").lower()
+
+            catalog_kw = ("票面", "档位", "有哪些", "都有什么", "什么票", "几种", "价位")
+            if any(kw in msg_lower for kw in catalog_kw):
+                intent = "catalog"
+            elif any(kw in msg_lower for kw in ("有票", "还有", "有吗", "有么", "能出", "出吗")):
+                intent = "availability"
+            elif any(kw in msg_lower for kw in ("便宜", "优惠", "刀", "降价", "能少", "最低", "底价", "让点", "卖不卖")):
+                intent = "bargain"
+            elif any(kw in msg_lower for kw in ("多少钱", "价格", "报价", "几块", "什么价", "什么价")):
+                intent = "price"
+            elif any(kw in msg_lower for kw in ("怎么用", "参数", "坏了", "故障", "设置", "说明书", "功能", "用法", "教程", "驱动")):
+                intent = "tech"
+            elif len(msg_lower.replace(" ", "")) <= 6 or __import__("re").match(r"^那.{0,8}呢", msg_lower):
+                intent = "vague"
+            else:
+                intent = "default"
+
+            logger.debug(f"【{cookie_id}】本地意图检测: {intent} ({message[:20]}...)")
+            return intent
         except Exception as e:
             logger.error(f"【{cookie_id}】本地意图检测失败: {e}")
             return "default"
+
+    @staticmethod
+    def extract_slots(message: str, known_faces: Any = None) -> Dict[str, Any]:
+        """从客户问句抽结构化槽位，只帮模型听懂，绝不产生价格。"""
+        import re as _re
+
+        text = str(message or "")
+        slots: Dict[str, Any] = {"days": [], "faces": [], "qty": None, "area": ""}
+        for m in _re.finditer(r"(\d{1,2})\s*[号日]", text):
+            day = int(m.group(1))
+            if 1 <= day <= 31 and day not in slots["days"]:
+                slots["days"].append(day)
+        faces = {int(x) for x in (known_faces or []) if str(x).isdigit()}
+        for m in _re.finditer(r"(?<!\d)(\d{3,4})(?!\d)", text):
+            num = int(m.group(1))
+            if (not faces or num in faces) and num not in slots["faces"]:
+                slots["faces"].append(num)
+        m = _re.search(r"(\d+)\s*(?:张|个|连|位)", text)
+        if m:
+            slots["qty"] = int(m.group(1))
+        for area in ("内场", "看台", "VIP", "SVIP"):
+            if area in text:
+                slots["area"] = area
+                break
+        return slots
+
+    @staticmethod
+    def match_faq(question: str, faq: Any) -> str:
+        """固定问答命中即回指定话术；没有命中返回空串。"""
+        text = str(question or "")
+        for item in (faq or []):
+            if not isinstance(item, dict):
+                continue
+            keywords = item.get("keywords") or []
+            if any(str(k) and str(k) in text for k in keywords):
+                return str(item.get("answer") or "").strip()
+        return ""
+
+    @staticmethod
+    def _faq_allowed(ticket_quote: Optional[Dict[str, Any]]) -> bool:
+        """固定问答只在没有确定报价的回合生效，绝不能盖掉客户问价。"""
+        if not isinstance(ticket_quote, dict):
+            return True
+        level = str(ticket_quote.get("level") or "")
+        return level in ("", "no", "vague", "catalog", "maybe")
     
     async def _get_account(self, cookie_id: str, db_session: AsyncSession) -> Optional[XYAccount]:
         """获取账号信息"""
@@ -1162,6 +1241,14 @@ class AIReplyEngine:
                 if _chat_mode == "off":
                     logger.info(f"【{cookie_id}】AI 介入档位=关停，跳过生成")
                     return None
+
+                # 固定问答优先：老板配好的「取票/真假」等标准话术，命中即回，
+                # 不调模型、不花 token，也不可能被模型改字。
+                _faq_reply = self.match_faq(message, settings.get("global_faq"))
+                if _faq_reply and self._faq_allowed(ticket_quote):
+                    logger.info(f"【{cookie_id}】固定问答命中，直接回：{_faq_reply[:30]}")
+                    return _faq_reply
+
                 if (
                     settings.get("manual_reply_ai_pause_enabled")
                     and pause_manager.is_ai_reply_paused(cookie_id, user_id, item_id)
@@ -1423,6 +1510,19 @@ class AIReplyEngine:
             _chat_mode = "quote_guide"
 
         intent = self.detect_intent(message, cookie_id)
+        _faq_reply = self.match_faq(message, settings.get("global_faq"))
+        if _faq_reply and self._faq_allowed(ticket_quote):
+            result.update({
+                "ok": True,
+                "raw": _faq_reply,
+                "reply": _faq_reply,
+                "guarded": False,
+                "reason": "faq_hit",
+                "intent": intent,
+                "system_prompt": "（固定问答命中，未调用模型）",
+            })
+            return result
+
         custom_prompts = settings.get("custom_prompts", "")
         if isinstance(custom_prompts, str) and custom_prompts:
             try:

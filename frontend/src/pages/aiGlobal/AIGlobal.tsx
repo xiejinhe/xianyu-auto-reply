@@ -8,8 +8,9 @@ import {
   Sparkles, Trash2, Upload,
 } from 'lucide-react'
 import {
-  chatGlobalRules, getGlobalAI, listGlobalModels, previewAIReply, saveGlobalAI, uploadGlobalRules,
-  type GlobalAIConfig, type PreviewResult,
+  approvePendingConfirm, chatGlobalRules, getGlobalAI, listCookieOptions, listGlobalModels,
+  listPendingConfirm, previewAIReply, rejectPendingConfirm, saveGlobalAI, uploadGlobalRules,
+  type CookieOption, type GlobalAIConfig, type PendingConfirm, type PreviewResult,
 } from '@/api/aiGlobal'
 import { useUIStore } from '@/store/uiStore'
 
@@ -84,7 +85,18 @@ export function AIGlobal() {
   const fileRef = useRef<HTMLInputElement>(null)
   const chatEndRef = useRef<HTMLDivElement>(null)
 
+  // 固定问答：一行一条「关键词1,关键词2 => 话术」，命中即回，不调模型
+  const [faqText, setFaqText] = useState('')
+
+  // 大额/多张发前确认（默认关）
+  const [confirmEnabled, setConfirmEnabled] = useState(false)
+  const [confirmMinQty, setConfirmMinQty] = useState('5')
+  const [confirmMinTotal, setConfirmMinTotal] = useState('5000')
+  const [pendingRows, setPendingRows] = useState<PendingConfirm[]>([])
+
   // 沙盒试聊：你当客户，它按线上同一条链路回话，但不发给任何人
+  const [pvAccounts, setPvAccounts] = useState<CookieOption[]>([])
+  const [pvCases, setPvCases] = useState<Array<Record<string, any>>>([])
   const [pvAccount, setPvAccount] = useState('2207900297890')
   const [pvTemplateId, setPvTemplateId] = useState('')
   const [pvItemId, setPvItemId] = useState('')
@@ -92,6 +104,16 @@ export function AIGlobal() {
   const [pvTurns, setPvTurns] = useState<PreviewTurn[]>([])
   const [pvSending, setPvSending] = useState(false)
   const pvEndRef = useRef<HTMLDivElement>(null)
+
+  const parseFaqText = (text: string) => text.split(/\n+/).map((line) => {
+    const [left, ...rest] = line.split('=>')
+    if (!left || !rest.length) return null
+    const keywords = left.split(/[,，、]/).map((s) => s.trim()).filter(Boolean)
+    const answer = rest.join('=>').trim()
+    return keywords.length && answer ? { keywords, answer } : null
+  }).filter(Boolean) as Array<{ keywords: string[]; answer: string }>
+  const faqToText = (rows: Array<{ keywords: string[]; answer: string }>) =>
+    (rows || []).map((r) => `${(r.keywords || []).join(',')} => ${r.answer || ''}`).join('\n')
 
   useEffect(() => {
     getGlobalAI()
@@ -103,6 +125,11 @@ export function AIGlobal() {
         setModel(data.model_name)
         setRules(data.rules)
         setBannedWords((data.banned_words || []).join('\n'))
+        setFaqText(faqToText(data.faq || []))
+        setPvCases(data.cases || [])
+        setConfirmEnabled(!!data.confirm_high_value)
+        setConfirmMinQty(String(data.confirm_min_qty ?? 5))
+        setConfirmMinTotal(String(data.confirm_min_total ?? 5000))
         setDefaultBanned(data.default_banned_words || [])
         setCatalog(data.catalog)
         setPlaybook(
@@ -113,6 +140,19 @@ export function AIGlobal() {
       })
       .catch((err) => addToast({ type: 'error', message: err?.message || '读取失败' }))
   }, [addToast])
+
+  useEffect(() => {
+    listPendingConfirm().then(setPendingRows).catch(() => undefined)
+  }, [])
+
+  useEffect(() => {
+    listCookieOptions()
+      .then((rows) => {
+        setPvAccounts(rows || [])
+        if (rows?.length && !rows.some((r) => r.id === pvAccount)) setPvAccount(rows[0].id)
+      })
+      .catch(() => undefined)
+  }, [])
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -155,6 +195,10 @@ export function AIGlobal() {
         enabled, provider_type: provider, base_url: baseUrl, model_name: model,
         api_key: apiKey, rules, playbook: playbook || {},
         banned_words: bannedWords.split(/[\n,，、;；]+/).map((s) => s.trim()).filter(Boolean),
+        faq: parseFaqText(faqText), cases: pvCases,
+        confirm_high_value: confirmEnabled,
+        confirm_min_qty: Number(confirmMinQty) || 5,
+        confirm_min_total: Number(confirmMinTotal) || 5000,
       })
       setApiKey('')
       const fresh = await getGlobalAI()
@@ -494,6 +538,67 @@ export function AIGlobal() {
         </div>
       </section>
 
+      <section className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/40 p-5">
+        <div className="flex items-center gap-2 mb-1">
+          <ShieldAlert className="w-4 h-4 text-slate-500" />
+          <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">大额回复人工确认（默认关）</h3>
+        </div>
+        <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
+          打开后，回复里出现超过阈值的张数或总价时先不真发，进下面的队列，你点「发送」才出去。
+          阈值只在没有改价格规则的前提下起作用。
+        </p>
+        <div className="flex flex-wrap items-center gap-3 mb-3 text-xs text-slate-600 dark:text-slate-300">
+          <label className="flex items-center gap-1.5">
+            <input type="checkbox" checked={confirmEnabled} onChange={(e) => setConfirmEnabled(e.target.checked)} />
+            启用
+          </label>
+          <label className="flex items-center gap-1.5">张数 ≥
+            <input value={confirmMinQty} onChange={(e) => setConfirmMinQty(e.target.value)}
+              className="input-ios w-16 text-xs" inputMode="numeric" />
+          </label>
+          <label className="flex items-center gap-1.5">总价 ≥
+            <input value={confirmMinTotal} onChange={(e) => setConfirmMinTotal(e.target.value)}
+              className="input-ios w-20 text-xs" inputMode="numeric" />
+          </label>
+          <span className="text-[11px] text-slate-400">待确认 {pendingRows.length} 条 · 点保存全局配置生效</span>
+        </div>
+        {pendingRows.length > 0 && (
+          <div className="space-y-2">
+            {pendingRows.map((row) => (
+              <div key={row.id} className="rounded-lg border border-amber-200 dark:border-amber-900/40 bg-amber-50/60 dark:bg-amber-900/10 p-2.5 text-xs">
+                <div className="flex justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                  <span>账号 {row.account_id} · {row.hit_rule} · {new Date(row.created_at).toLocaleString()}</span>
+                </div>
+                <div className="text-slate-700 dark:text-slate-200 whitespace-pre-wrap mb-2">{row.reply_text}</div>
+                <div className="flex gap-2">
+                  <button type="button" onClick={async () => {
+                    try { await approvePendingConfirm(row.id); addToast({ type: 'success', message: '已发送' }); setPendingRows((x) => x.filter((r) => r.id !== row.id)) }
+                    catch (err: any) { addToast({ type: 'error', message: err?.message || '发送失败' }) }
+                  }} className="rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] text-white">发送</button>
+                  <button type="button" onClick={async () => {
+                    try { await rejectPendingConfirm(row.id); setPendingRows((x) => x.filter((r) => r.id !== row.id)) }
+                    catch (err: any) { addToast({ type: 'error', message: err?.message || '操作失败' }) }
+                  }} className="rounded-md border border-slate-300 dark:border-slate-600 px-2.5 py-1 text-[11px] text-slate-600 dark:text-slate-300">放弃</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/40 p-5">
+        <div className="flex items-center gap-2 mb-1">
+          <ShieldAlert className="w-4 h-4 text-slate-500" />
+          <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">固定问答（命中即回，不调模型）</h3>
+        </div>
+        <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
+          一行一条：<code>关键词1,关键词2 =&gt; 回客户的话</code>。只在没有确定报价的回合生效，绝不会盖掉客户问价。
+          点右上「保存全局配置」才生效。
+        </p>
+        <textarea value={faqText} onChange={(e) => setFaqText(e.target.value)} rows={4}
+          className="input-ios w-full text-xs font-mono" placeholder={'取票,怎么取票 => 电子票，闲鱼拍下后我帮你确认，具体取票方式我帮你确认下\n真假, genuine => 正规渠道，我帮你确认下'} />
+      </section>
+
       <section className="rounded-xl border border-emerald-200 dark:border-emerald-900/50 bg-white dark:bg-slate-800/40 p-5">
         <div className="flex items-center gap-2 mb-1">
           <FlaskConical className="w-4 h-4 text-emerald-600" />
@@ -506,9 +611,18 @@ export function AIGlobal() {
 
         <div className="grid gap-2 sm:grid-cols-3 mb-3">
           <div className="space-y-1">
-            <label className="text-[11px] font-medium text-slate-600 dark:text-slate-300">账号ID</label>
-            <input value={pvAccount} onChange={(e) => setPvAccount(e.target.value)}
-              className="input-ios w-full text-xs" placeholder="2207900297890" />
+            <label className="text-[11px] font-medium text-slate-600 dark:text-slate-300">试聊账号</label>
+            {pvAccounts.length ? (
+              <select value={pvAccount} onChange={(e) => setPvAccount(e.target.value)}
+                className="input-ios w-full text-xs">
+                {pvAccounts.map((a) => (
+                  <option key={a.id} value={a.id}>{a.remark || '未命名'}（{a.id}）</option>
+                ))}
+              </select>
+            ) : (
+              <input value={pvAccount} onChange={(e) => setPvAccount(e.target.value)}
+                className="input-ios w-full text-xs" placeholder="2207900297890" />
+            )}
           </div>
           <div className="space-y-1">
             <label className="text-[11px] font-medium text-slate-600 dark:text-slate-300">票务模板ID（可不填）</label>
@@ -590,6 +704,21 @@ export function AIGlobal() {
           <button type="button" onClick={() => { setPvTurns([]); setPvInput('') }} disabled={pvSending || pvTurns.length === 0}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-600 px-3 py-2 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700/40 disabled:opacity-50">
             <Trash2 className="w-3.5 h-3.5" /> 清空
+          </button>
+          <button type="button" disabled={pvTurns.length < 2} onClick={() => {
+            const last = pvTurns[pvTurns.length - 1]
+            const prev = pvTurns[pvTurns.length - 2]
+            const meta = last?.meta
+            if (!meta || !prev || prev.role !== 'user') return
+            setPvCases((old) => [...old, {
+              question: prev.content, reply: last.content, reason: meta.reason || '',
+              level: meta.ticket?.level || '', intent: meta.intent || '',
+              template_id: pvTemplateId.trim(), item_id: pvItemId.trim(), at: Date.now(),
+            }])
+            addToast({ type: 'success', message: '已加入回归集，记得点「保存全局配置」' })
+          }}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-900/20 disabled:opacity-50">
+            <Check className="w-3.5 h-3.5" /> 存为回归（{pvCases.length}）
           </button>
         </div>
       </section>

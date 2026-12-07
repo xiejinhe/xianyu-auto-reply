@@ -13,6 +13,11 @@ export interface GlobalAIConfig {
   rules_filename: string
   playbook: Record<string, any>
   banned_words: string[]
+  faq: Array<{ keywords: string[]; answer: string }>
+  cases: Array<Record<string, any>>
+  confirm_high_value: boolean
+  confirm_min_qty: string | number
+  confirm_min_total: string | number
   default_banned_words: string[]
   catalog: {
     editable: Array<{ key: string; label: string; text: string; default: boolean }>
@@ -43,10 +48,51 @@ export async function saveGlobalAI(payload: {
   rules: string
   playbook: Record<string, any>
   banned_words?: string[]
+  faq?: Array<{ keywords: string[]; answer: string }>
+  cases?: Array<Record<string, any>>
+  confirm_high_value?: boolean
+  confirm_min_qty?: number
+  confirm_min_total?: number
 }): Promise<string> {
   const r = await put<ApiResult<null>>(PREFIX, payload)
   if (!r.success) throw new Error(r.message || '保存失败')
   return r.message || '已保存'
+}
+
+export interface PendingConfirm {
+  id: number
+  account_id: string
+  chat_id: string
+  to_user_id: string
+  reply_text: string
+  hit_rule: string
+  created_at: string
+}
+
+export async function listPendingConfirm(): Promise<PendingConfirm[]> {
+  return await get<PendingConfirm[]>('/api/v1/pending-confirm')
+}
+
+export async function approvePendingConfirm(id: number): Promise<string> {
+  const r = await post<ApiResult<null>>(`/api/v1/pending-confirm/${id}/approve`, {})
+  if (!r.success) throw new Error(r.message || '发送失败')
+  return r.message || '已发送'
+}
+
+export async function rejectPendingConfirm(id: number): Promise<string> {
+  const r = await post<ApiResult<null>>(`/api/v1/pending-confirm/${id}/reject`, {})
+  if (!r.success) throw new Error(r.message || '操作失败')
+  return r.message || '已放弃'
+}
+
+export interface CookieOption {
+  id: string
+  remark: string
+  enabled: boolean
+}
+
+export async function listCookieOptions(): Promise<CookieOption[]> {
+  return await get<CookieOption[]>('/api/v1/cookies/options')
 }
 
 export async function uploadGlobalRules(file: File): Promise<{ rules: string; filename: string }> {
