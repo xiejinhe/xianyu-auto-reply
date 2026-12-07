@@ -131,7 +131,7 @@ class AIReplyEngine:
 10. 不许编库存和稀缺性：报价里没写就别说“就这一张/仅剩一张/最后一张”，也不能编客户没说的身份、关系、保证。"""
 
     # 报价后是否引导下单，由 AI 介入档位决定（避免"只报价"档被硬规则逼着推销）
-    CLOSING_GUIDE = "7. 报完价顺势引导下单：让客户闲鱼直接拍下，或问\"要几张、留个手机号\"。"
+    CLOSING_GUIDE = "7. 报完价顺势引导下单：让客户在闲鱼直接拍下，或问\"要几张\"；禁止索要任何站外联系方式。"
     CLOSING_QUOTE_ONLY = "7. 报完价就结束，不要引导下单，不要问\"要几张\"，不要推销。"
 
     # 一条示范：教它「先判断意图 → 再取事实 → 自己组句」，
@@ -318,6 +318,15 @@ class AIReplyEngine:
             ).strip()
             return (fallback or "这个我帮你确认下，稍等我回你"), False, reason
 
+        # 客户拿商品图片/页面标价当报价：AI 不许顺着说「按图片那个价」。
+        # 商品标价和本次群内报价可能不一样，认了就会扯皮；回退到票务原文。
+        if re.search(r"图片|图上|标价", str(question or "")) and re.search(
+            r"(?:按|照|就按|依).{0,4}(?:图片|图上|标价)"
+            r"|(?:图片|图上|标价).{0,4}(?:那个价|这个价|价格?)",
+            text,
+        ):
+            return _reject("image_price_ack")
+
         # 问答对不上闸门①：AI 自己从「场次日期资料」里挑一天，客户根本没提。
         # 只有客户问句或本次确定性回复里出现过的日期才算已确认。
         _src_text = " ".join(
@@ -333,7 +342,11 @@ class AIReplyEngine:
         # AI 却冒出 ¥/元/一张多少钱，把清单答成报价/催拍。
         _level = str(ticket_quote.get("level") or "")
         _money = ticket_quote.get("quote") if isinstance(ticket_quote.get("quote"), dict) else {}
-        _has_confirmed_price = (
+        # 反问/清单/无票档位就算残留 quote 数字也不是确价，闸门必须按档位判，不能只看 unit。
+        _price_confirmable = _level == "yes" or (
+            _level == "list" and bool(ticket_quote.get("_daipai"))
+        )
+        _has_confirmed_price = _price_confirmable and (
             _money.get("unit") is not None or _money.get("total") is not None
         )
         if _level in ("catalog", "maybe", "no", "vague") and not _has_confirmed_price:

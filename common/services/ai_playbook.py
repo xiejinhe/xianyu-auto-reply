@@ -431,6 +431,10 @@ def render_ticket_quote(quote: Any, question: str = "") -> str:
     reply = str(quote.get("reply") or quote.get("answer") or "").strip()
     level = str(quote.get("level") or "")
     money = quote.get("quote") if isinstance(quote.get("quote"), dict) else {}
+    # 只有确定能报的档位才输出价格事实：yes，或代拍的 list。
+    # maybe/catalog/vague/no/near 只是反问/清单/推荐，quote 里就算残留数字也不是确价。
+    is_daipai = bool(quote.get("_daipai"))
+    price_confirmable = level == "yes" or (level == "list" and is_daipai)
 
     lines = [f"客户问题：{question}"] if question else []
     if reply:
@@ -439,23 +443,29 @@ def render_ticket_quote(quote: Any, question: str = "") -> str:
         # 现在明确要求：用你自己的话说，只有数字/票面/位置不能变。
         lines.append(f"参考话术（仅供理解，别照抄，用你自己的口吻重写）：{reply}")
     lines.append(f"可报性：{level or 'unknown'}")
-    if money:
-        unit = money.get("unit")
-        total = money.get("total")
-        qty = money.get("qty")
-        if unit is not None:
-            lines.append(f"对客单价：{unit} 元/张")
-        if qty:
-            lines.append(f"本次数量：{qty} 张" + (f"，总价：{total} 元" if total else ""))
-    # 代拍：明确写出可还价区间，避免 AI 把「对客单价」当死数或不知道下限
-    if quote.get("_daipai"):
-        mn, mx = quote.get("_daipai_min"), quote.get("_daipai_max")
-        if mn is not None and mx is not None:
-            lines.append(f"先报 {mx}，客户还价可让到 {mn}，但不低于 {mn}；一次只报一个数。")
-    if quote.get("faceValue"):
-        lines.append(f"票面：{quote['faceValue']} 元")
-    if quote.get("where"):
-        lines.append(f"位置：{quote['where']}")
+    if price_confirmable:
+        if money:
+            unit = money.get("unit")
+            total = money.get("total")
+            qty = money.get("qty")
+            if unit is not None:
+                lines.append(f"对客单价：{unit} 元/张")
+            if qty:
+                lines.append(f"本次数量：{qty} 张" + (f"，总价：{total} 元" if total else ""))
+        # 代拍：明确写出可还价区间，避免 AI 把「对客单价」当死数或不知道下限
+        if is_daipai:
+            mn, mx = quote.get("_daipai_min"), quote.get("_daipai_max")
+            if mn is not None and mx is not None:
+                lines.append(f"先报 {mx}，客户还价可让到 {mn}，但不低于 {mn}；一次只报一个数。")
+        face_value = quote.get("faceValue")
+        # 客户明确报了票面时，best 可能来自整张价目表给出别的票面价（「20号980」写出 680），
+        # 这种对不上客户票面的数字绝不能当事实写进 prompt。
+        intent = quote.get("intent") if isinstance(quote.get("intent"), dict) else {}
+        asked_faces = [str(x) for x in (intent.get("faces") or [])]
+        if face_value and (not asked_faces or str(face_value) in asked_faces):
+            lines.append(f"票面：{face_value} 元")
+        if quote.get("where"):
+            lines.append(f"位置：{quote['where']}")
 
     knowledge = quote.get("knowledge") if isinstance(quote, dict) else None
     kb_lines: List[str] = []
@@ -489,23 +499,22 @@ def render_ticket_quote(quote: Any, question: str = "") -> str:
             "结论=不确定或只能推荐相近位置：必须保留“我确认下/要不要”的不确定语气，"
             "不能拍胸口保证就是这个位置这个价。"
         )
-    elif level == "yes":
-        if quote.get("_daipai"):
+    elif price_confirmable:
+        if is_daipai:
             lines.append("结论=可接单：可以按上面的帮抢价回复，但不承诺百分百抢到。")
         else:
             lines.append("结论=确定有：可以直接报这个价，并引导客户拍下。")
 
-    has_confirmed_price = bool(money.get("unit") is not None or money.get("total"))
-    if level in ("catalog", "maybe", "no", "vague") and not has_confirmed_price:
-        lines.append(
-            "本回合没有确定报价：只能回答清单、反问或如实说没有；"
-            "禁止出现 ¥、元、块钱、一张多少钱这类价格说法，也不要催客户直接拍下。"
-            "客户没说的日期不许自己挑，结尾只追问日期或票面。"
-        )
-    else:
+    if price_confirmable:
         lines.append(
             "只有本回合【本次报价】里确认过的日期/票面/位置才算事实；"
             "上面的场次日期清单只是背景资料，不许替客户挑一天报。"
+        )
+    else:
+        lines.append(
+            "本回合没有确定报价，禁止报任何价格：只能回答清单、反问或如实说没有；"
+            "禁止出现 ¥、元、块钱、一张多少钱这类价格说法，也不要催客户直接拍下。"
+            "客户没说的日期不许自己挑，结尾只追问日期或票面。"
         )
 
     quote_block = "【本次报价（唯一价格来源）】\n" + "\n".join(lines)

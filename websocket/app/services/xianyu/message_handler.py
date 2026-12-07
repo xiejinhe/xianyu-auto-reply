@@ -981,6 +981,19 @@ class MessageHandler:
                     # 纯被动转发，失败不影响自动回复（见 backend_push_forwarder）。
                     self._forward_to_backend(parsed, message_id)
 
+                    # 机器人已经读到（并通常会立即回复）对方这条消息，但闲鱼只在
+                    # 对端主动打开会话时才下发已读回执，走 IM 收消息不会触发，
+                    # 于是发送方网页端一直显示「未读」。这里主动补一条己方已读：
+                    # 只更新我们自己的已读展示，不改闲鱼服务端状态，也不影响自动回复。
+                    _sender_id = str(parsed.get("send_user_id") or "")
+                    if message_id and _sender_id and _sender_id != "unknown":
+                        schedule_peer_read_push(
+                            account_id=_sender_id,
+                            cid=str(parsed.get("chat_id") or ""),
+                            message_ids=[str(message_id)],
+                            read_at=int(time.time() * 1000),
+                        )
+
                     send_message = parsed.get("send_message", "")
 
                     # 撤回占位消息：上面已转发给 backend-web 做前端展示（带头像 +
