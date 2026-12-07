@@ -3309,5 +3309,7 @@ async def ai_preview(request: AIPreviewRequest):
         "template": tq.get("matched_template") or "",
         "daipai": bool(tq.get("_daipai")),
         "has_quote": bool(tq),
+        "quote_id": tq.get("quote_id") or "",
+        "event": tq.get("event") or {},
     }
     return {"success": bool(result.get("ok")), "data": result}

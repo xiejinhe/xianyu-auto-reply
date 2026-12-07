@@ -32,6 +32,17 @@ from common.models.auto_reply_message_log import XYAutoReplyMessageLog
 from common.models.user_setting import UserSetting
 from common.models.xy_order import XYOrder
 from common.db.session import async_session_maker
+from common.db.quote_event_schema import (
+    record_quote_event,
+    update_quote_event_fields,
+    update_quote_event_guard,
+)
+from common.services.ai_playbook import (
+    bind_quote_guard,
+    consume_quote_guard_block,
+    install_quote_guard_hook,
+    unbind_quote_guard,
+)
 from common.db.redis_client import distributed_lock
 from common.utils.default_reply_api import call_reply_api
 from common.utils.managed_account_ids import is_managed_account
@@ -618,6 +629,50 @@ class AutoReplyService:
             if part and part.strip()
         }
 
+    @staticmethod
+    def _quote_event_of(ticket: Any) -> tuple[str, Dict[str, Any]]:
+        """从票务桥结果里取 (quote_id, event)；非票务报价返回空。"""
+        if not isinstance(ticket, dict):
+            return "", {}
+        quote_id = str(ticket.get("quote_id") or "")
+        event = ticket.get("event")
+        return quote_id, event if isinstance(event, dict) else {}
+
+    async def _record_quote_event_for_turn(
+        self,
+        ticket: Any,
+        chat_id: Optional[str],
+        *,
+        reply_text: str = "",
+        ai_model: str = "",
+        ai_used: bool = False,
+    ) -> None:
+        """报价回合落库；重复 quote_id 由 INSERT IGNORE 吞掉，失败只记日志。"""
+        try:
+            quote_id, event = self._quote_event_of(ticket)
+            if not quote_id or not event:
+                return
+            await record_quote_event(
+                quote_id=quote_id,
+                account_id=str(self.cookie_id or ""),
+                event=event,
+                chat_id=str(chat_id or ""),
+                reply_text=reply_text,
+                ai_model=ai_model,
+                ai_used=ai_used,
+            )
+        except Exception as e:
+            logger.warning(f"【{self.cookie_id}】报价事件落库失败（不影响回复）: {e}")
+
+    async def _flush_quote_guard(self) -> None:
+        """把本回合 guard 拦截结果回写到同一条 quote_id（无上下文则 no-op）。"""
+        try:
+            quote_id, reason = consume_quote_guard_block()
+            if quote_id and reason:
+                await update_quote_event_guard(quote_id, "block", reason)
+        except Exception as e:
+            logger.warning(f"【{self.cookie_id}】报价事件 guard 回写失败（不影响回复）: {e}")
+
     async def _polish_ticket_reply_with_ai(
         self,
         message: str,
@@ -672,6 +727,7 @@ class AutoReplyService:
             try:
                 async with async_session_maker() as s:
                     engine = get_ai_reply_engine()
+                    install_quote_guard_hook(engine)
                     if not await engine.is_ai_enabled(self.cookie_id, s):
                         logger.info(f"【{self.cookie_id}】票务桥润色：AI 未启用，用确定报价")
                         return answer, "rule"
@@ -729,18 +785,25 @@ class AutoReplyService:
                     except Exception:
                         pass
 
-                    polished = await engine.generate_reply(
-                        message=message,
-                        item_info=item_info,
-                        chat_id=chat_id,
-                        cookie_id=self.cookie_id,
-                        user_id=send_user_id,
-                        item_id=item_id or "",
-                        db_session=s,
-                        skip_wait=True,
-                        ticket_quote=quote,
-                        item_knowledge=polish_knowledge,
-                    )
+                    _quote_id, _ = self._quote_event_of(ticket)
+                    _guard_token = bind_quote_guard(_quote_id) if _quote_id else None
+                    try:
+                        polished = await engine.generate_reply(
+                            message=message,
+                            item_info=item_info,
+                            chat_id=chat_id,
+                            cookie_id=self.cookie_id,
+                            user_id=send_user_id,
+                            item_id=item_id or "",
+                            db_session=s,
+                            skip_wait=True,
+                            ticket_quote=quote,
+                            item_knowledge=polish_knowledge,
+                        )
+                    finally:
+                        if _guard_token is not None:
+                            await self._flush_quote_guard()
+                            unbind_quote_guard(_guard_token)
                     if polished and polished.strip():
                         text = polished.strip()
                         if text == str(answer or "").strip():
@@ -897,6 +960,12 @@ class AutoReplyService:
             if not answer:
                 return False
 
+            # 报价事件落库：拿到 /api/ask 的 quote_id/event 就记一条审计记录。
+            # 独立 best-effort，失败只记日志，绝不影响下面的报价/发送。
+            await self._record_quote_event_for_turn(
+                ticket, chat_id, reply_text=answer, ai_model=str(ticket.get("model") or "")
+            )
+
             # 真发条件：
             # - 真实客户：档位 auto / ticket_only 就发；
             # - 托管测试号：仍只走白名单方向，避免两个号来回自动对答。
@@ -1015,6 +1084,15 @@ class AutoReplyService:
                 final_answer, polish_mode = await self._polish_ticket_reply_with_ai(
                     message, final_answer, ticket, item_id, chat_id, sender
                 )
+                # 回写最终话术与是否走了 AI（best-effort）
+                _quote_id, _ = self._quote_event_of(ticket)
+                if _quote_id and polish_mode in ("ai", "ai_noop"):
+                    try:
+                        await update_quote_event_fields(
+                            _quote_id, ai_used=True, reply_text=final_answer
+                        )
+                    except Exception as _ue:
+                        logger.warning(f"【{self.cookie_id}】报价事件 AI 标记回写失败: {_ue}")
                 log_payload.setdefault("context_snapshot", {})["ticket_bridge_polish"] = polish_mode
                 log_payload["reply_strategy"] = (
                     "ai" if polish_mode == "ai"
@@ -1061,6 +1139,8 @@ class AutoReplyService:
                 "raw_answer": answer,
                 "level": ticket.get("level"),
                 "model": ticket.get("model"),
+                "quote_id": ticket.get("quote_id"),
+                "event": ticket.get("event"),
                 "quote": ticket.get("quote"),
                 "quotes": ticket.get("quotes"),
                 "knowledge": ticket.get("knowledge"),
@@ -2900,6 +2980,7 @@ class AutoReplyService:
                     return None  # 返回None，流程会自动进入默认回复判断
             
             ai_engine = get_ai_reply_engine()
+            install_quote_guard_hook(ai_engine)
             if not await ai_engine.is_ai_enabled(self.cookie_id, session):
                 logger.debug(f"【{self.cookie_id}】AI回复未启用")
                 return None
@@ -3034,6 +3115,10 @@ class AutoReplyService:
                             "matched_template": snapshot.get("matched_template"),
                             "_from": "bridge_cache",
                         }
+                        # 复用桥结果时把报价事件一并带过来（幂等落库 / guard 回写）
+                        if snapshot.get("quote_id"):
+                            ticket_quote["quote_id"] = snapshot["quote_id"]
+                            ticket_quote["event"] = snapshot.get("event")
                         logger.info(
                             f"【{self.cookie_id}】AI 复用票务桥报价: {ticket_quote.get('reply')}"
                         )
@@ -3064,22 +3149,45 @@ class AutoReplyService:
                 logger.warning(f"【{self.cookie_id}】AI 取票务报价失败（AI 将禁止报价）: {e}")
                 ticket_quote = {"_no_source": True, "_from": "error"}
 
-            reply = await ai_engine.generate_reply(
-                message=send_message,
-                item_info=item_info,
-                chat_id=chat_id,
-                cookie_id=self.cookie_id,
-                user_id=send_user_id,
-                item_id=item_id or "",
-                db_session=session,
-                skip_wait=True,
-                ticket_quote=ticket_quote,
-                chat_mode=ai_chat_mode,
-                item_knowledge=item_knowledge,
-            )
-            
+            # AI 主流程可能现查报价（桥未命中时），这里补一次幂等落库
+            _ai_quote_id, _ = self._quote_event_of(ticket_quote)
+            if _ai_quote_id:
+                await self._record_quote_event_for_turn(
+                    ticket_quote, chat_id, reply_text="",
+                    ai_model=str(ai_settings.get("model_name") or ""), ai_used=True,
+                )
+            _guard_token = bind_quote_guard(_ai_quote_id) if _ai_quote_id else None
+            try:
+                reply = await ai_engine.generate_reply(
+                    message=send_message,
+                    item_info=item_info,
+                    chat_id=chat_id,
+                    cookie_id=self.cookie_id,
+                    user_id=send_user_id,
+                    item_id=item_id or "",
+                    db_session=session,
+                    skip_wait=True,
+                    ticket_quote=ticket_quote,
+                    chat_mode=ai_chat_mode,
+                    item_knowledge=item_knowledge,
+                )
+            finally:
+                if _guard_token is not None:
+                    await self._flush_quote_guard()
+                    unbind_quote_guard(_guard_token)
+
             if reply:
                 logger.info(f"【{self.cookie_id}】AI回复生成成功: {reply[:50]}...")
+                if _ai_quote_id:
+                    try:
+                        await update_quote_event_fields(
+                            _ai_quote_id,
+                            ai_model=str(ai_settings.get("model_name") or ""),
+                            ai_used=True,
+                            reply_text=reply,
+                        )
+                    except Exception as _ue:
+                        logger.warning(f"【{self.cookie_id}】报价事件 AI 主流程回写失败: {_ue}")
                 if reply_trace is not None:
                     reply_trace["reply_strategy"] = "ai"
                     reply_trace["matched_rule_type"] = "ai"

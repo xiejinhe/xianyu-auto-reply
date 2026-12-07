@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+from datetime import datetime
 from typing import Any, Optional
 
 import httpx
@@ -40,6 +41,42 @@ _ASK_CACHE_TTL = 45.0
 _CITY_PREFIX = "香港|澳门|深圳|广州|上海|北京|台北|高雄|新加坡|曼谷|吉隆坡|清远|珠海|佛山|东莞"
 # 人名/团名以外的干扰词，不能当明星关键词
 _STOP_WORDS = {"演唱会", "门票", "现场", "代拍", "出票", "收票", "总价", "价格", "票面", "内场", "看台", "连坐", "单张"}
+
+
+def _normalize_quote_event(data: dict[str, Any], question: str, template_id: str) -> None:
+    """把 /api/ask 新增的 quote_id/event 规整到结果顶层，供审计表落库。
+
+    票务字段可能用 camelCase 或放在嵌套 data 里，这里做宽松兜底；
+    缺 event 时用本回合已有信息拼一个最小事件，保证审计链路不因老版本接口断开。
+    """
+    nested = data.get("data") if isinstance(data.get("data"), dict) else {}
+    qid = data.get("quote_id") or nested.get("quote_id") or ""
+    event = data.get("event") if isinstance(data.get("event"), dict) else None
+    if event is None and isinstance(nested.get("event"), dict):
+        event = nested["event"]
+    if not qid and isinstance(event, dict):
+        qid = event.get("quote_id") or ""
+
+    if not isinstance(event, dict):
+        event = {}
+    money = data.get("quote") if isinstance(data.get("quote"), dict) else {}
+    facts = event.get("facts") if isinstance(event.get("facts"), dict) else {}
+    event = {
+        "template_id": str(event.get("template_id") or template_id or ""),
+        "question": str(event.get("question") or question or ""),
+        "facts": facts,
+        "level": str(event.get("level") or data.get("level") or ""),
+        "hit_source": str(event.get("hit_source") or data.get("hitSource") or ""),
+        "cost_price": event.get("cost_price", data.get("costPrice")),
+        "sale_price": event.get("sale_price", data.get("salePrice", money.get("unit"))),
+        "qty": event.get("qty", data.get("qty") or money.get("qty") or 0),
+        "total_price": event.get("total_price", data.get("totalPrice", money.get("total"))),
+        "markup_rule_id": str(event.get("markup_rule_id") or data.get("markupRuleId") or ""),
+        "rule_summary": str(event.get("rule_summary") or data.get("ruleSummary") or ""),
+        "ask_at": event.get("ask_at") or data.get("askAt") or datetime.now().replace(microsecond=0),
+    }
+    data["quote_id"] = str(qid or "")
+    data["event"] = event
 
 
 def _clean_name(name: str) -> str:
@@ -237,6 +274,8 @@ async def ask_ticket(
                 logger.warning(f"[票务桥] 票务问价失败: {data.get('error')}")
                 return None
             data["matched_template"] = tpl_name
+            # 规整报价事件（新增 quote_id/event 契约；老接口缺字段时用本回合信息兜底）
+            _normalize_quote_event(data, asked, tpl_id)
             # 写缓存（只用对客字段，内部成本不落缓存外传）
             if use_cache:
                 if len(_ask_cache) > 500:

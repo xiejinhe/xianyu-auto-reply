@@ -23,6 +23,7 @@ from . import (
     qq_notify,
     owned_tickets,
     item_profiles,
+    quote_events,
     quote_templates,
     ai_playbook,
     ai_global,
@@ -233,6 +234,9 @@ api_router.include_router(quote_templates.router, tags=["话术模板"])  # 已�
 api_router.include_router(ai_playbook.router, tags=["AI规则书"])  # 已定义prefix="/ai-playbook"
 api_router.include_router(ai_global.router, tags=["AI总控"])  # 已定义prefix="/ai-global"
 api_router.include_router(pending_confirm.router, tags=["发前人工确认"])  # 已定义prefix="/pending-confirm"
+
+# 报价事件审计（/api/v1/quote-events）
+api_router.include_router(quote_events.router, tags=["报价事件"])
 
 
 __all__ = ["api_router"]

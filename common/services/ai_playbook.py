@@ -11,6 +11,8 @@
 """
 from __future__ import annotations
 
+import types
+from contextvars import ContextVar
 from typing import Any, Dict, List, Optional
 
 MAX_IDENTITY = 1200
@@ -414,6 +416,66 @@ def banned_phrases_hit(text: str, playbook: Any) -> Optional[str]:
         if word and word in content:
             return word
     return None
+
+
+# 报价事件审计：把当前报价回合的 quote_id 放进 ContextVar，guard_ticket_reply
+# 拦截时由 note_quote_guard_block 记下原因，调用方随后回写 xy_quote_events。
+# 只影响绑了上下文的报价回合，普通 AI 调用完全无感。
+_quote_guard_ctx: ContextVar[Optional[Dict[str, str]]] = ContextVar(
+    "xy_quote_guard_ctx", default=None
+)
+
+
+def bind_quote_guard(quote_id: str):
+    return _quote_guard_ctx.set({"quote_id": str(quote_id or ""), "reason": ""})
+
+
+def unbind_quote_guard(token) -> None:
+    try:
+        _quote_guard_ctx.reset(token)
+    except (ValueError, RuntimeError):
+        pass
+
+
+def note_quote_guard_block(reason: str) -> None:
+    """guard_ticket_reply 拦截时记录原因（无绑定上下文时是 no-op）。"""
+    ctx = _quote_guard_ctx.get()
+    if ctx is not None and ctx.get("quote_id"):
+        ctx["reason"] = str(reason or "")[:128]
+
+
+def consume_quote_guard_block() -> tuple[str, str]:
+    """取出并清空当前回合的 guard 结果，返回 (quote_id, reason)。"""
+    ctx = _quote_guard_ctx.get()
+    if ctx is None:
+        return "", ""
+    quote_id = ctx.get("quote_id", "")
+    reason = ctx.get("reason", "")
+    ctx["reason"] = ""
+    return quote_id, reason
+
+
+def install_quote_guard_hook(engine: Any) -> None:
+    """在 AI 引擎实例上透明挂 guard 审计钩子（幂等）。
+
+    只包装实例方法，不改 ai_reply_engine.py：原函数的参数、返回值、行为全部保留，
+    仅在 guard 拦截时把原因写进当前报价回合的 ContextVar。未绑定上下文时无副作用。
+    """
+    original = getattr(engine, "guard_ticket_reply", None)
+    if original is None or getattr(original, "_xy_quote_audit", False):
+        return
+
+    def wrapped(reply, ticket_quote, playbook=None, question="", extra_forbidden=None):
+        final, passed, reason = original(
+            reply, ticket_quote, playbook,
+            question=question, extra_forbidden=extra_forbidden,
+        )
+        if not passed:
+            note_quote_guard_block(reason)
+        return final, passed, reason
+
+    wrapped._xy_quote_audit = True
+    engine.guard_ticket_reply = types.MethodType(wrapped, engine)
 
 
 def render_ticket_quote(quote: Any, question: str = "") -> str:

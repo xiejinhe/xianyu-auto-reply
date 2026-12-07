@@ -30,6 +30,7 @@ from common.db.default_publish_addresses import (
 from common.db.auto_relist_schema import ensure_auto_relist_schema
 from common.db.peer_read_schema import ensure_peer_read_schema
 from common.db.pending_confirm_schema import ensure_pending_confirm_schema
+from common.db.quote_event_schema import ensure_quote_event_schema
 from common.db.session import async_engine, async_session_maker
 from common.utils.time_utils import get_beijing_now_naive
 from common.utils.security import generate_secret_key, get_password_hash
@@ -2282,6 +2283,8 @@ class DatabaseInitializer:
                         await ensure_peer_read_schema(conn)
                         # 大额/多张回复的发前人工确认队列（默认关闭，开关在 AI 总控）
                         await ensure_pending_confirm_schema(conn)
+                        # 票务报价事件审计表（幂等；写库失败不影响回复）
+                        await ensure_quote_event_schema(conn)
 
                     # 2. 创建默认管理员用户
                     await self.create_default_admin()
