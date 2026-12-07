@@ -795,6 +795,10 @@ def _rewrite_area(text: str, spans, cfg: Optional[Dict[str, Any]] = None) -> str
         clean = f"{clean}，{note}" if clean else note
 
     clean = re.sub(r"[，,]{2,}", "，", clean).strip(" ，,")
+    # 剥掉区域后容易留下「…的，¥3800」这种悬空的「的」：只清理跟在标点后的那种，
+    # 「有的，」这类正常口语不能动。
+    clean = re.sub(r"(^|[，,、])\s*的\s*(?=[，,、。！？!]|$)", r"\1", clean)
+    clean = re.sub(r"[，,]{2,}", "，", clean).strip(" ，,")
     # 剥掉区域后容易留下「…，和。」这种残句：把悬空的连词一并清掉
     clean = re.sub(r"[，,、]\s*(?:和|及|跟|与)\s*[。！？!]?$", "", clean).strip(" ，,")
     if clean and clean[-1] not in "。！？!":
