@@ -162,6 +162,29 @@ def _pick_template(question: str, hint: str, templates: list[dict[str, Any]], fa
     return None
 
 
+def _seat_rule_map() -> dict[str, str]:
+    """把配置里三档来源的区域策略压成 {owned/group/daipai: always|on_request|never}。
+
+    配置读取失败就返回空 dict（票务那边会用自己的默认值），绝不让问价因为配置坏掉而失败。
+    """
+    try:
+        from common.services.seat_policy import get_seat_rules
+
+        cfg = get_seat_rules(None) or {}
+        sources = cfg.get("sources") if isinstance(cfg, dict) else None
+        if not isinstance(sources, dict):
+            return {}
+        out: dict[str, str] = {}
+        for key in ("owned", "group", "daipai"):
+            value = (sources.get(key) or {}).get("report_area")
+            if value in ("always", "on_request", "never"):
+                out[key] = value
+        return out
+    except Exception as exc:  # noqa: BLE001 - 配置坏了不影响报价
+        logger.debug(f"[票务桥] 读取位置策略失败，改用票务默认: {exc}")
+        return {}
+
+
 async def _load_owned_tickets(account_id: str, template_name: str) -> list[dict[str, Any]]:
     """读闲鱼自有票库存（按账号 + 模板名），用于问价时带给票务优先报。"""
     if not account_id or not template_name:
@@ -258,6 +281,11 @@ async def ask_ticket(
             # 自有票库存：闲鱼是主库，问价时带过去，让票务优先报自有票的 salePrice
             owned = await _load_owned_tickets(account_id, tpl_name)
             payload = {"templateId": tpl_id, "question": asked, "limit": 15}
+            # 位置披露策略：老板在「位置与话术规则」页配的三档，随请求带给票务，
+            # 让票务生成兜底文案时也用同一份配置（配置只在一处，不两边各写一份）。
+            seat_rules = _seat_rule_map()
+            if seat_rules:
+                payload["seatRules"] = seat_rules
             if owned:
                 payload["ownedTickets"] = owned
                 logger.info(f"[票务桥] 带上 {len(owned)} 张自有票问价（模板={tpl_name}）")

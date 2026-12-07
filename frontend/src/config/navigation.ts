@@ -140,6 +140,7 @@ export const mainNavItems: NavEntry[] = [
   { key: 'owned-tickets', icon: PackageCheck, label: '自有票库存', path: '/owned-tickets' },
   { key: 'item-profiles', icon: BookOpen, label: '商品档案', path: '/item-profiles' },
   { key: 'quote-templates', icon: MessageSquareQuote, label: '话术模板', path: '/quote-templates' },
+  { key: 'seat-rules', icon: MapPin, label: '位置与话术规则', path: '/seat-rules' },
   { key: 'policy-kb', icon: BookMarked, label: '政策知识库', path: '/policy-kb' },
   { key: 'ai-global', icon: Key, label: 'AI 总控', path: '/ai-global' },
   { key: 'ai-playbook', icon: Bot, label: 'AI 规则书', path: '/ai-playbook' },

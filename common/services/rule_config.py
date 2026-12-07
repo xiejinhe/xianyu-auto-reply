@@ -1,0 +1,312 @@
+"""位置与话术规则配置（页面可配置，不写死在代码里）。
+
+存储：xy_system_settings 的 key `ai.seat_rules`，值是 JSON 对象。
+读写方式与 common/services/policy_kb.py 保持一致：
+    读：select(SystemSetting.value).where(SystemSetting.key == ...)
+    写：select(SystemSetting) 后更新 / 新增，最后 commit
+读不到 / JSON 坏掉 / 数据库异常一律回内置默认值，绝不让接口 500。
+
+规则涉及：
+- 货源口径（owned 自有现货 / group 团票 / daipai 代拍 / none 无票）：能不能报区域、
+  能不能承诺排数和座位号、能不能搜位置、备注
+- 区域词表 / 位置问法词表（页面可增删）
+- 报价与位置问答话术模板（{face} / {price} / {area} 占位）
+- 五道闸门开关（价格、位置承诺、区域披露、图片价格、编造日期、违禁词）
+"""
+from __future__ import annotations
+
+import json
+from typing import Any, Optional
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from common.models.system_setting import SystemSetting
+
+SEAT_RULES_KEY = "ai.seat_rules"
+SEAT_RULES_DESCRIPTION = "位置与话术规则（货源口径/词表/模板/闸门开关），JSON 对象"
+
+# 货源口径顺序，前端按这个顺序展示
+SOURCE_KEYS = ("owned", "group", "daipai", "none")
+REPORT_AREA_VALUES = ("always", "on_request", "never")
+TEMPLATE_KEYS = (
+    "group_quote_no_area",
+    "group_quote_with_area",
+    "daipai_quote",
+    "position_ask_searchable",
+    "position_ask_locked",
+    "seat_rewrite",
+)
+GUARD_KEYS = (
+    "price",
+    "seat_promise",
+    "area_disclosure",
+    "image_price",
+    "invented_day",
+    "banned_words",
+)
+
+MAX_TEMPLATE_LEN = 2000
+MAX_NOTE_LEN = 200
+MAX_WORDS = 100
+MAX_WORD_LEN = 20
+
+
+def default_seat_rules() -> dict:
+    """内置默认规则（每次返回全新对象，避免调用方改到模块级缓存）。"""
+    return {
+        "version": 1,
+        "enabled": True,
+        "sources": {
+            "owned": {
+                "report_area": "always",
+                "promise_row": True,
+                "promise_seat_no": True,
+                "search_position": True,
+                "note": "",
+            },
+            "group": {
+                "report_area": "on_request",
+                "promise_row": False,
+                "promise_seat_no": False,
+                "search_position": True,
+                "note": "位置随机，以实际出票为准",
+            },
+            "daipai": {
+                "report_area": "never",
+                "promise_row": False,
+                "promise_seat_no": False,
+                "search_position": False,
+                "note": "位置随机安排，按票面档位出票",
+            },
+            "none": {
+                "report_area": "never",
+                "promise_row": False,
+                "promise_seat_no": False,
+                "search_position": False,
+                "note": "",
+            },
+        },
+        "area_words": [
+            "区",
+            "内场",
+            "看台",
+            "排",
+            "座位",
+            "位置",
+            "靠前",
+            "前面",
+            "前排",
+            "中间",
+            "边上",
+        ],
+        "position_words": [
+            "位置",
+            "座位",
+            "几区",
+            "哪个区",
+            "前排",
+            "靠前",
+            "前面",
+            "中间",
+            "边上",
+            "好点",
+        ],
+        "templates": {
+            "group_quote_no_area": "有的，{face}票面，{price}一张，位置随机，要的话我帮您留。",
+            "group_quote_with_area": (
+                "有的，{area}，{face}票面，{price}一张，位置随机，以实际出票为准，要的话我帮您留。"
+            ),
+            "daipai_quote": "{face}票面，{price}一张，位置随机安排。",
+            "position_ask_searchable": (
+                "位置可以帮您留意，您大概想要什么区域或者什么排？我看看能不能找到。"
+            ),
+            "position_ask_locked": "这个只能随机出票，位置挑不了，出票后看实际分到的。",
+            "seat_rewrite": "位置随机，以实际出票为准。",
+        },
+        "guards": {
+            "price": True,
+            "seat_promise": True,
+            "area_disclosure": True,
+            "image_price": True,
+            "invented_day": True,
+            "banned_words": True,
+        },
+    }
+
+
+def _as_bool(value: Any, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None or value == "":
+        return default
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = str(value).strip().lower()
+    if text in ("1", "true", "yes", "on", "是", "开", "开启"):
+        return True
+    if text in ("0", "false", "no", "off", "否", "关", "关闭"):
+        return False
+    return default
+
+
+def _as_report_area(value: Any, source: str, default: str) -> str:
+    """缺字段/空值补该货源默认；显式非法值回落：none → never，其它 → on_request。"""
+    if value is None or value == "":
+        return default
+    text = str(value).strip().lower()
+    if text in REPORT_AREA_VALUES:
+        return text
+    return "never" if source == "none" else "on_request"
+
+
+def _as_words(value: Any, fallback: list[str]) -> list[str]:
+    """词表：字符串按分隔符拆、去空、去重、限长；类型不对回落默认。"""
+    if isinstance(value, str):
+        value = value.replace("\n", ",").replace("\r", ",").split(",")
+    if not isinstance(value, (list, tuple, set)):
+        return list(fallback)
+    out: list[str] = []
+    for item in value:
+        if isinstance(item, (dict, list, tuple, set, bytes)):
+            continue
+        word = str(item or "").strip()
+        if word and word not in out:
+            out.append(word[:MAX_WORD_LEN])
+        if len(out) >= MAX_WORDS:
+            break
+    return out
+
+
+def _as_templates(value: Any) -> dict:
+    """模板：缺字段补默认，非法/空串回落默认，长度裁剪到 2000。"""
+    fallback = default_seat_rules()["templates"]
+    raw = value if isinstance(value, dict) else {}
+    out: dict = {}
+    for key in TEMPLATE_KEYS:
+        text = raw.get(key)
+        if not isinstance(text, str) or not text.strip():
+            out[key] = fallback[key]
+            continue
+        out[key] = text.strip()[:MAX_TEMPLATE_LEN]
+    return out
+
+
+def _as_guards(value: Any) -> dict:
+    fallback = default_seat_rules()["guards"]
+    raw = value if isinstance(value, dict) else {}
+    return {key: _as_bool(raw.get(key), fallback[key]) for key in GUARD_KEYS}
+
+
+def _as_sources(value: Any) -> dict:
+    fallback = default_seat_rules()["sources"]
+    raw = value if isinstance(value, dict) else {}
+    out: dict = {}
+    for key in SOURCE_KEYS:
+        item = raw.get(key)
+        item = item if isinstance(item, dict) else {}
+        base = fallback[key]
+        note = item.get("note", base["note"])
+        note = note.strip() if isinstance(note, str) else str(note or "")
+        out[key] = {
+            "report_area": _as_report_area(item.get("report_area"), key, base["report_area"]),
+            "promise_row": _as_bool(item.get("promise_row"), base["promise_row"]),
+            "promise_seat_no": _as_bool(item.get("promise_seat_no"), base["promise_seat_no"]),
+            "search_position": _as_bool(item.get("search_position"), base["search_position"]),
+            "note": note[:MAX_NOTE_LEN],
+        }
+    return out
+
+
+def _as_version(value: Any) -> int:
+    try:
+        number = int(float(value))
+    except (TypeError, ValueError):
+        return 1
+    return number if number >= 1 else 1
+
+
+def _parse_json(raw: Any) -> Any:
+    if isinstance(raw, (dict, list)):
+        return raw
+    if isinstance(raw, (bytes, bytearray)):
+        try:
+            raw = raw.decode("utf-8")
+        except (UnicodeDecodeError, ValueError):
+            return None
+    if isinstance(raw, str):
+        try:
+            return json.loads(raw)
+        except (ValueError, TypeError):
+            return None
+    return None
+
+
+def normalize_seat_rules(raw: Any) -> dict:
+    """容错规整：缺字段补默认、非法值回落、词表去空去重、模板裁剪。
+
+    任何输入都返回完整规则结构，不抛异常；raw 可以是 dict 或 JSON 字符串。
+    """
+    data = _parse_json(raw)
+    if not isinstance(data, dict):
+        return default_seat_rules()
+    defaults = default_seat_rules()
+    return {
+        "version": _as_version(data.get("version")),
+        "enabled": _as_bool(data.get("enabled"), True),
+        "sources": _as_sources(data.get("sources")),
+        "area_words": _as_words(data.get("area_words"), defaults["area_words"]),
+        "position_words": _as_words(data.get("position_words"), defaults["position_words"]),
+        "templates": _as_templates(data.get("templates")),
+        "guards": _as_guards(data.get("guards")),
+    }
+
+
+async def load_seat_rules(session: Optional[AsyncSession] = None) -> dict:
+    """读规则；无 session、记录缺失、JSON 坏掉、任何异常都回默认值，绝不抛。"""
+    if session is None:
+        return default_seat_rules()
+    try:
+        result = await session.execute(
+            select(SystemSetting.value).where(SystemSetting.key == SEAT_RULES_KEY)
+        )
+        raw = result.scalar_one_or_none()
+    except Exception:
+        return default_seat_rules()
+    if raw is None:
+        return default_seat_rules()
+    if not isinstance(raw, (dict, list)):
+        parsed = _parse_json(raw)
+        if parsed is None:
+            return default_seat_rules()
+        raw = parsed
+    return normalize_seat_rules(raw)
+
+
+async def save_seat_rules(session: AsyncSession, rules: Any) -> dict:
+    """normalize 后写库，返回保存后的规则；rules 不是对象时抛 ValueError。"""
+    if isinstance(rules, str):
+        parsed = _parse_json(rules)
+        if parsed is None:
+            raise ValueError("rules 不是合法 JSON")
+        rules = parsed
+    if not isinstance(rules, dict):
+        raise ValueError("rules 必须是 JSON 对象")
+    normalized = normalize_seat_rules(rules)
+    payload = json.dumps(normalized, ensure_ascii=False)
+    result = await session.execute(
+        select(SystemSetting).where(SystemSetting.key == SEAT_RULES_KEY)
+    )
+    record = result.scalar_one_or_none()
+    if record:
+        record.value = payload
+    else:
+        session.add(
+            SystemSetting(
+                key=SEAT_RULES_KEY,
+                value=payload,
+                description=SEAT_RULES_DESCRIPTION,
+            )
+        )
+    await session.commit()
+    return normalized

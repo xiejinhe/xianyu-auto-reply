@@ -1,0 +1,171 @@
+"""位置承诺 / 区域披露 / 可配置规则 的回归用例。
+
+跑法：python tests/seat_rules_regression.py
+依赖：票务 4000、闲鱼后台 8089、websocket 8090 都在跑。
+只读：不写库、不改设置、不给真人发消息。
+"""
+
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+
+TICKET = "http://127.0.0.1:4000"
+XIANYU = "http://127.0.0.1:8089"
+TPL_RONG = "a7c3764dac0eb27e7a8d90bd"
+TPL_CAI = "fc3958be74439bdc4795a242"
+TPL_BYUN = "f41d491b2cf8f7ebe736454e"
+ACCOUNT = "2207900297890"
+
+PASS = []
+FAIL = []
+
+
+def check(case_id, ok, detail):
+    (PASS if ok else FAIL).append(case_id)
+    print(("PASS " if ok else "FAIL ") + case_id + " — " + str(detail)[:300])
+
+
+def post(url, body, token=None, timeout=60):
+    data = json.dumps(body).encode()
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    req = urllib.request.Request(url, data=data, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, json.loads(resp.read().decode())
+    except urllib.error.HTTPError as exc:
+        try:
+            return exc.code, json.loads(exc.read().decode())
+        except Exception:
+            return exc.code, {}
+
+
+def get(url, token=None, timeout=60):
+    headers = {}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, json.loads(resp.read().decode())
+    except urllib.error.HTTPError as exc:
+        try:
+            return exc.code, json.loads(exc.read().decode())
+        except Exception:
+            return exc.code, {}
+
+
+def ask(template_id, question):
+    status, body = post(TICKET + "/api/ask", {"templateId": template_id, "question": question})
+    return status, body
+
+
+def main():
+    login_status, login = post(XIANYU + "/api/v1/auth/login", {"username": "admin", "password": "123456"})
+    token = (login or {}).get("token")
+    check("RULES-0 登录后台", status_ok(login_status, token), "status=%s token=%s" % (login_status, bool(token)))
+
+    # 1. 票务：客户不问区域 → 回复不许主动报区域
+    status, body = ask(TPL_CAI, "29号1988多少钱")
+    reply = str(body.get("reply") or "")
+    check("SEAT-1 不问区域不报区域", status == 200 and "6区" not in reply, "reply=" + reply[:120])
+    check("SEAT-2 不问区域仍报对价格", (body.get("quote") or {}).get("unit") == 3800, "unit=%s" % (body.get("quote") or {}).get("unit"))
+
+    # 2. 票务：客户问了区域 → 区域可报，价格不变
+    status, body = ask(TPL_CAI, "29号1988内场")
+    reply = str(body.get("reply") or "")
+    check("SEAT-3 问了区域才报区域", status == 200 and "6区" in reply, "reply=" + reply[:120])
+    check("SEAT-4 问了区域价格不变", (body.get("quote") or {}).get("unit") == 3800, "unit=%s" % (body.get("quote") or {}).get("unit"))
+    policy = body.get("seat_policy") or {}
+    check(
+        "SEAT-5 同行票策略=按需报区域+可帮找",
+        policy.get("area_disclosure") == "on_request"
+        and policy.get("can_promise_row") is False
+        and policy.get("can_search_position") is True,
+        json.dumps(policy, ensure_ascii=False),
+    )
+
+    # 3. 代拍：不许出现区域
+    status, body = ask(TPL_BYUN, "29号VIP多少钱")
+    reply = str(body.get("reply") or "")
+    has_area = any(word in reply for word in ("内场", "看台", "区", "SVIP", "VIP"))
+    # VIP/SVIP 是票面档位不是位置，这里只要求不出现「X区/内场/看台」
+    positional = any(word in reply for word in ("内场", "看台", "区"))
+    check("SEAT-6 非确认档位不报位置", not positional, "reply=" + reply[:120])
+
+    # 4. 闲鱼沙盒：正常报价不受影响
+    status, body = post(
+        XIANYU + "/api/v1/ai-global/preview",
+        {"account_id": ACCOUNT, "template_id": TPL_RONG, "message": "20号980多少钱"},
+        token,
+    )
+    data = (body or {}).get("data") or {}
+    reply = str(data.get("reply") or "")
+    check("SEAT-7 基准报价仍 1400", "1400" in reply or "1,400" in reply, "reply=" + reply[:120])
+    check("SEAT-8 基准报价闸门放行", data.get("guarded") is False, "guarded=%s reason=%s" % (data.get("guarded"), data.get("reason")))
+
+    # 5. 闲鱼沙盒：客户追问位置 → 不报价、只反问
+    status, body = post(
+        XIANYU + "/api/v1/ai-global/preview",
+        {"account_id": ACCOUNT, "template_id": TPL_RONG, "message": "能要好点的位置吗"},
+        token,
+    )
+    data = (body or {}).get("data") or {}
+    reply = str(data.get("reply") or "")
+    check(
+        "SEAT-9 追问位置只反问不承诺",
+        ("位置" in reply or "区" in reply or "排" in reply) and "1400" not in reply and "1,400" not in reply,
+        "reply=" + reply[:160],
+    )
+    check(
+        "SEAT-10 追问位置不许承诺排号",
+        not any(word in reply for word in ("固定", "号座", "保证")),
+        "reply=" + reply[:160],
+    )
+
+    # 6. 配置接口：读得到、结构完整
+    status, body = get(XIANYU + "/api/v1/seat-rules", token)
+    rules = (((body or {}).get("data") or {}).get("rules")) or {}
+    sources = rules.get("sources") or {}
+    check("RULES-1 配置可读", status == 200 and bool(rules), "status=%s keys=%s" % (status, sorted(rules.keys())[:8]))
+    check(
+        "RULES-2 三档来源齐全",
+        all(k in sources for k in ("owned", "group", "daipai")),
+        "sources=%s" % sorted(sources.keys()),
+    )
+    check(
+        "RULES-3 默认值符合业务",
+        (sources.get("owned") or {}).get("report_area") == "always"
+        and (sources.get("group") or {}).get("report_area") == "on_request"
+        and (sources.get("daipai") or {}).get("report_area") == "never",
+        json.dumps({k: (v or {}).get("report_area") for k, v in sources.items()}, ensure_ascii=False),
+    )
+    check("RULES-4 闸门开关齐全", len(rules.get("guards") or {}) >= 5, sorted((rules.get("guards") or {}).keys()))
+    check("RULES-5 话术模板齐全", len(rules.get("templates") or {}) >= 5, sorted((rules.get("templates") or {}).keys()))
+
+    # 7. 配置未登录不可读（本仓统一用 body.code 表示业务码，HTTP 仍 200）
+    status, body = get(XIANYU + "/api/v1/seat-rules")
+    code = (body or {}).get("code")
+    check(
+        "RULES-6 未登录被拒",
+        status in (401, 403) or code in (401, 403) or (body or {}).get("success") is False,
+        "status=%s code=%s msg=%s" % (status, code, (body or {}).get("message")),
+    )
+
+    print("-" * 60)
+    print("汇总：PASS=%d FAIL=%d 合计=%d" % (len(PASS), len(FAIL), len(PASS) + len(FAIL)))
+    if FAIL:
+        print("失败用例：" + ", ".join(FAIL))
+        return 1
+    return 0
+
+
+def status_ok(status, token):
+    return status == 200 and bool(token)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

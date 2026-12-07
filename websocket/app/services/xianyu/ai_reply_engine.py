@@ -56,6 +56,105 @@ from common.services.ai_provider_service import (
 )
 
 
+# ==================== 客户「纯问位置」判定（零模型成本） ====================
+# 老板口径：客户追问位置时不报价、不许承诺，先反问「大概想要什么位置，我看看能不能找到」。
+# 命中条件：句子里有位置/座位词，且没有新的票面数字、也没有新的日期（那属于正常问价）。
+# 关键词表读配置（rule_config: position_words / area_words 里的位置类词），
+# 页面改了词表判定跟着变；下面这份常量只在 rule_config 不可用时兜底。
+_POSITION_WORDS = (
+    "位置", "座位", "几区", "哪个区", "哪区", "哪排", "哪一排",
+    "前排", "靠前", "前面", "中间", "边上", "排位", "好一点的位", "好点的位",
+)
+_POSITION_ROW_RE = re.compile(
+    r"(?:前\s*|第\s*)?(?:\d{1,3}|[一二三四五六七八九十两]{1,3})\s*排(?![队单练期骨行])"
+)
+_POSITION_PRICE_RE = re.compile(r"价|钱|几块|多少|贵不贵|便宜")
+_POSITION_FACE_RE = re.compile(r"(?<![\d.])\d{3,4}(?![\d.])")
+_POSITION_DATE_RE = re.compile(r"\d{1,2}\s*[号日]")
+# 客户已经把区域点名了（内场/看台/VIP/6区/12段）→ 不算「纯追问位置」，
+# 走正常问价/查票链路（问句里有区域，区域披露闸会放行）。
+_POSITION_AREA_RE = re.compile(
+    r"内场|看台|SVIP|VIP|\d{1,2}\s*区|\d{1,3}\s*[A-Za-z]?\s*段", re.IGNORECASE
+)
+_RANDOM_OK_WORDS = (
+    "随机", "都行", "无所谓", "随便", "你定", "看着办", "听你的", "都可以", "不限",
+)
+
+
+def _seat_rules(raw: Any = None) -> Dict[str, Any]:
+    """读位置规则（延迟 import，异常一律回落空 dict → 调用方用内置兜底）。"""
+    try:
+        from common.services.seat_policy import get_seat_rules
+
+        return get_seat_rules(raw)
+    except Exception as exc:  # 例如被 stub 掉的测试环境
+        logger.debug(f"读取位置规则失败，用内置兜底：{exc}")
+        return {}
+
+
+def _position_lexicon(rules: Any = None) -> tuple:
+    """「位置/座位」问法词表 + 是否识别「X排」写法的开关（读配置）。
+
+    词表 = position_words + area_words 里的「排」类词；老板把「排」从词表删掉，
+    就不再靠「X排」判定为问位置。
+    """
+    cfg = _seat_rules(rules)
+    position_words = [
+        str(w).strip() for w in (cfg.get("position_words") or []) if str(w).strip()
+    ]
+    area_words = [str(w).strip() for w in (cfg.get("area_words") or []) if str(w).strip()]
+    if not position_words and not area_words:
+        return _POSITION_WORDS, True
+    row_words = [w for w in position_words + area_words if "排" in w]
+    words: List[str] = list(position_words)
+    for word in area_words:
+        # 「排 / 前排 / 哪排」这类词合并进问法词表，其它区域词（内场/6区）不算
+        if "排" in word and word not in words:
+            words.append(word)
+    if not words:
+        return _POSITION_WORDS, True
+    return tuple(words), bool(row_words)
+
+
+def has_position_words(message: str, rules: Any = None) -> bool:
+    """句子里有没有位置/座位类词（给系统提示词分流用，不做严格意图判定）。"""
+    text = str(message or "")
+    words, row_enabled = _position_lexicon(rules)
+    if any(w in text for w in words):
+        return True
+    return bool(row_enabled and _POSITION_ROW_RE.search(text))
+
+
+def detect_position_ask(message: str, rules: Any = None) -> bool:
+    """客户是不是在「纯追问位置」：要反问位置，不报价。
+
+    - 有位置/座位词，且没有新票面数字、没有新日期 → True
+    - 「20号980前排有吗」有票面+日期 → False（走正常问价）
+    - 「内场还有位置吗」已点名区域 → False（走正常查票，区域可报）
+    - 「随机就行/都行/无所谓」→ False（正常推进成单，不再纠结位置）
+    词表来自配置（position_words），这里不再写死。
+    """
+    text = str(message or "").strip()
+    if not text:
+        return False
+    if any(w in text for w in _RANDOM_OK_WORDS):
+        return False
+    if not has_position_words(text, rules):
+        return False
+    if _POSITION_DATE_RE.search(text):
+        return False
+    if _POSITION_FACE_RE.search(text):
+        return False
+    if _POSITION_PRICE_RE.search(text):
+        return False
+    if _POSITION_AREA_RE.search(text):
+        return False
+    # 「座位号什么时候给我」属于取票/发货类售后，不是挑位置
+    if "座位号" in text:
+        return False
+    return True
+
+
 class AIReplyEngine:
     """AI回复引擎
     
@@ -81,6 +180,8 @@ class AIReplyEngine:
         self._slot_cache: Dict[tuple, Dict[str, Any]] = {}
         # 话术变体轮换游标：同一会话同一类回复，连续两轮换一套开头骨架
         self._variant_state: Dict[tuple, Dict[str, Any]] = {}
+        # 本轮生效的位置/区域规则（每条消息刷新一次，闸门与提示词共用）
+        self._seat_rules_snapshot: Dict[str, Any] = {}
         logger.info("AI回复引擎初始化完成")
     
     @classmethod
@@ -149,6 +250,10 @@ class AIReplyEngine:
 ② 去【本次报价】里找 21 号 980；③ 有就报那个数、把位置说清；没有就直说没看到，再问他要不要换个档。
 你回："21号980的暂时没看到，21号别的档还有，要不要我帮你看看？"
 （示范里一个价格数字都没有——价格只能来自【本次报价】。【本次报价】里的参考话术只是事实来源，整句照发等于没干活，每次都要按当下这条报价重新组织。）"""
+
+    # 客户问位置时追加的硬规则 / 纯问位置的确定性话术：
+    # 全部由配置生成（rule_config: templates.* + sources.*.note），见
+    # build_position_ask_rule() / build_position_ask_reply()。这里不再写死话术。
 
     # 代拍商品的硬规则：允许区间内还价，但不许甩区间、不许低于下限、不问身份证
     DAIPAI_HARD_RULES = """【代拍报价硬规则（最高优先级，任何情况下不得违反）】
@@ -222,6 +327,7 @@ class AIReplyEngine:
         account_notes: str = "",
         item_knowledge: str = "",
         session_slots: Optional[Dict[str, Any]] = None,
+        seat_rules: Optional[Dict[str, Any]] = None,
     ) -> str:
         """拼系统提示。
 
@@ -327,6 +433,12 @@ class AIReplyEngine:
         if ticket_quote is not None:
             parts.append(self.TICKET_REASONING_DEMO)
             parts.append(self.build_ticket_quote_block(ticket_quote, question))
+            # 客户这轮问了位置：先反问想要什么位置，说明是帮找；不许承诺具体排/座位。
+            # 这段提示词按配置生成（templates + sources.note），改配置话术就跟着变。
+            if has_position_words(question, seat_rules):
+                position_rule = self.build_position_ask_rule(ticket_quote, seat_rules)
+                if position_rule:
+                    parts.append(position_rule)
         # 介入深度放最后：覆盖前面的"顺势引导下单"等默认倾向
         rule = AI_CHAT_MODE_RULES.get(chat_mode)
         if rule:
@@ -353,15 +465,22 @@ class AIReplyEngine:
         if not text:
             return text, True, ""
 
+        # 闸门开关全读配置（config.guards）：false = 不查这一项，直接放行。
+        # ⚠ 关掉价格闸门（guards.price=false）意味着 AI 改价、加价、编价也会直接发给客户，
+        #   亏损与纠纷风险自负；关掉 red word（guards.banned_words=false）同理。
+        _rules = self._current_seat_rules()
+        _guards = self._guard_switches(_rules)
+
         # 老板自己配的禁用词：命中就尽量换成票务给的原文，换不了就只记日志不拦
-        hit_word = banned_phrases_hit(text, playbook)
-        if hit_word:
-            fallback = ""
-            if isinstance(ticket_quote, dict):
-                fallback = str(ticket_quote.get("reply") or ticket_quote.get("answer") or "").strip()
-            if fallback:
-                return fallback, False, f"banned_phrase:{hit_word}"
-            logger.warning(f"AI 回复命中禁用词「{hit_word}」，但本次没有可回退的报价，仍按原文发送")
+        if _guards["banned_words"]:
+            hit_word = banned_phrases_hit(text, playbook)
+            if hit_word:
+                fallback = ""
+                if isinstance(ticket_quote, dict):
+                    fallback = str(ticket_quote.get("reply") or ticket_quote.get("answer") or "").strip()
+                if fallback:
+                    return fallback, False, f"banned_phrase:{hit_word}"
+                logger.warning(f"AI 回复命中禁用词「{hit_word}」，但本次没有可回退的报价，仍按原文发送")
 
         if not isinstance(ticket_quote, dict):
             return text, True, ""
@@ -374,7 +493,8 @@ class AIReplyEngine:
 
         # 客户拿商品图片/页面标价当报价：AI 不许顺着说「按图片那个价」。
         # 商品标价和本次群内报价可能不一样，认了就会扯皮；回退到票务原文。
-        if re.search(r"图片|图上|标价", str(question or "")) and re.search(
+        # 开关：guards.image_price
+        if _guards["image_price"] and re.search(r"图片|图上|标价", str(question or "")) and re.search(
             r"(?:按|照|就按|依).{0,4}(?:图片|图上|标价)"
             r"|(?:图片|图上|标价).{0,4}(?:那个价|这个价|价格?)",
             text,
@@ -382,18 +502,18 @@ class AIReplyEngine:
             return _reject("image_price_ack")
 
         # 问答对不上闸门①：AI 自己从「场次日期资料」里挑一天，客户根本没提。
-        # 只有客户问句或本次确定性回复里出现过的日期才算已确认。
+        # 只有客户问句或本次确定性回复里出现过的日期才算已确认。开关：guards.invented_day
         _src_text = " ".join(
             str(ticket_quote.get(k) or "") for k in ("reply", "answer")
         )
         _allowed_days = set(re.findall(r"(\d{1,2})\s*[号日]", f"{question} {_src_text}"))
         _claimed_days = set(re.findall(r"(\d{1,2})\s*[号日]", text))
         _invented_days = sorted(_claimed_days - _allowed_days)
-        if _invented_days:
+        if _guards["invented_day"] and _invented_days:
             return _reject("invented_day:" + ",".join(_invented_days))
 
         # 问答对不上闸门②：问票面/问有没有时，本回合没有确定报价，
-        # AI 却冒出 ¥/元/一张多少钱，把清单答成报价/催拍。
+        # AI 却冒出 ¥/元/一张多少钱，把清单答成报价/催拍。开关：guards.price
         _level = str(ticket_quote.get("level") or "")
         _money = ticket_quote.get("quote") if isinstance(ticket_quote.get("quote"), dict) else {}
         # 反问/清单/无票档位就算残留 quote 数字也不是确价，闸门必须按档位判，不能只看 unit。
@@ -403,17 +523,22 @@ class AIReplyEngine:
         _has_confirmed_price = _price_confirmable and (
             _money.get("unit") is not None or _money.get("total") is not None
         )
-        if _level in ("catalog", "maybe", "no", "vague") and not _has_confirmed_price:
+        if (
+            _guards["price"]
+            and _level in ("catalog", "maybe", "no", "vague")
+            and not _has_confirmed_price
+        ):
             if re.search(r"(?:¥|￥|\d+\s*(?:元|块钱)|(?<!\d)\d+\s*一张|一张\s*\d)", text):
                 return _reject("unquoted_price")
 
         # 红线词：老板配了就用老板的，没配过才用默认表。命中整句作废、回退原文。
+        # 开关：guards.banned_words
         words = normalize_banned_words(extra_forbidden)
         if not words:
             words = list(self.TICKET_FORBIDDEN_WORDS)
         if ticket_quote and ticket_quote.get("_daipai"):
             words += [w for w in self.DAIPAI_FORBIDDEN_WORDS if w not in words]
-        hit = banned_word_hit(text, words)
+        hit = banned_word_hit(text, words) if _guards["banned_words"] else None
         if hit:
             fallback = ""
             if isinstance(ticket_quote, dict):
@@ -422,7 +547,7 @@ class AIReplyEngine:
                 return fallback, False, f"forbidden_word:{hit}"
             logger.warning(f"AI 回复命中红线词「{hit}」，但本次没有可回退的报价，仍按原文发送")
 
-        if ticket_quote.get("_no_source"):
+        if _guards["price"] and ticket_quote.get("_no_source"):
             fallback = str(ticket_quote.get("reply") or "").strip()
             if fallback:
                 return fallback, False, "quoted_without_source"
@@ -450,7 +575,8 @@ class AIReplyEngine:
                 return fallback, False, "daipai_id_card"
 
         # 代拍：AI 把「150~200」整个区间甩给客户 → 回退到只报上限的确定性话术
-        if ticket_quote.get("_daipai") and daipai_range_leak(text, ticket_quote):
+        # 开关：guards.price（甩区间本质是报价口径问题）
+        if _guards["price"] and ticket_quote.get("_daipai") and daipai_range_leak(text, ticket_quote):
             fallback = str(ticket_quote.get("reply") or ticket_quote.get("answer") or "").strip()
             if fallback:
                 return fallback, False, "daipai_range_leak"
@@ -478,7 +604,8 @@ class AIReplyEngine:
             p for p in self._extract_bare_numbers(text)
             if p not in allowed and p not in allowed_faces
         ]
-        if bad:
+        # 开关：guards.price（关掉 = AI 改价也会直接发出去，风险自负）
+        if bad and _guards["price"]:
             fallback = str(ticket_quote.get("reply") or ticket_quote.get("answer") or "").strip()
             if fallback:
                 return fallback, False, f"price_mismatch:{bad[0]}"
@@ -486,6 +613,7 @@ class AIReplyEngine:
         # 位置承诺闸（放在价格校验之后，价格问题优先）：
         # 报价里没有自有库存排位时，AI 不许许「3排 / 5号座 / 固定座位」这类具体位置，
         # 只能报区域；被拦时优先用去掉排位的安全话术，其次是票务原文。
+        # 开关：guards.seat_promise / config.enabled（在 seat_policy 里判）
         seat_allowed, seat_reason, seat_rewritten = self._guard_seat_promise(text, ticket_quote)
         if not seat_allowed:
             fallback = str(
@@ -495,13 +623,44 @@ class AIReplyEngine:
                 seat_rewritten or fallback or "这个我帮你确认下，稍等我回你"
             ), False, seat_reason
 
+        # 区域披露闸（放在位置闸之后）：同行票客户没问区域就不主动报区域，
+        # 代拍一个字区域都不出现；老数据没有 seat_policy 一律放行。
+        # 开关：guards.area_disclosure / config.enabled（在 seat_policy 里判）
+        area_allowed, area_reason, area_rewritten = self._guard_area_disclosure(
+            text, ticket_quote, question
+        )
+        if not area_allowed:
+            fallback = str(
+                ticket_quote.get("reply") or ticket_quote.get("answer") or ""
+            ).strip()
+            return (
+                area_rewritten or fallback or "这个我帮你确认下，稍等我回你"
+            ), False, area_reason
+
         return text, True, ""
+
+    @staticmethod
+    def _guard_switches(rules: Any = None) -> Dict[str, bool]:
+        """六道闸门开关（配置 guards.*），缺项/读不到一律按开处理。"""
+        cfg = rules if isinstance(rules, dict) else _seat_rules(None)
+        guards = cfg.get("guards") if isinstance(cfg.get("guards"), dict) else {}
+        out: Dict[str, bool] = {}
+        for key in (
+            "price", "seat_promise", "area_disclosure",
+            "image_price", "invented_day", "banned_words",
+        ):
+            raw = guards.get(key, True)
+            if isinstance(raw, str):
+                out[key] = raw.strip().lower() not in ("0", "false", "no", "off", "否", "关", "关闭")
+            else:
+                out[key] = bool(raw) if isinstance(raw, (int, float)) else True
+        return out
 
     def _guard_seat_promise(self, text: str, ticket_quote: Dict[str, Any]) -> tuple[bool, str, str]:
         """位置承诺闸的薄封装：判定逻辑在 common.services.seat_policy（纯函数，可单测）。
 
         延迟 import：老单测用 stub 顶掉 common.services 包时仍能加载本模块，
-        闸门自身异常一律放行，绝不把回复卡死。
+        闸门自身异常一律放行，绝不把回复卡死。口径读配置（promise_row / promise_seat_no）。
         """
         try:
             from common.services.seat_policy import check_seat_promise
@@ -509,9 +668,29 @@ class AIReplyEngine:
             logger.warning(f"座位承诺闸模块不可用，按放行处理：{exc}")
             return True, "", text
         try:
-            return check_seat_promise(text, ticket_quote)
+            return check_seat_promise(text, ticket_quote, self._current_seat_rules())
         except Exception as exc:
             logger.warning(f"座位承诺闸异常，按放行处理：{exc}")
+            return True, "", text
+
+    def _guard_area_disclosure(
+        self, text: str, ticket_quote: Dict[str, Any], question: str = ""
+    ) -> tuple[bool, str, str]:
+        """区域披露闸的薄封装：判定逻辑在 common.services.seat_policy。
+
+        口径读配置（sources[source].report_area + area_words）。
+        """
+        try:
+            from common.services.seat_policy import check_area_disclosure
+        except ImportError as exc:  # 例如被 stub 掉的测试环境
+            logger.warning(f"区域披露闸模块不可用，按放行处理：{exc}")
+            return True, "", text
+        try:
+            return check_area_disclosure(
+                text, ticket_quote, question, self._current_seat_rules()
+            )
+        except Exception as exc:
+            logger.warning(f"区域披露闸异常，按放行处理：{exc}")
             return True, "", text
 
     def _normalize_text(self, value: Any) -> str:
@@ -743,6 +922,154 @@ class AIReplyEngine:
         except Exception as e:
             logger.error(f"【{cookie_id}】本地意图检测失败: {e}")
             return "default"
+
+    @staticmethod
+    def detect_position_ask(message: str, rules: Any = None) -> bool:
+        """客户纯追问位置（不报价，先反问）。判定逻辑见模块级 detect_position_ask。"""
+        try:
+            return bool(detect_position_ask(message, rules))
+        except Exception:
+            return False
+
+    async def _refresh_seat_rules(self, db_session: Any = None) -> Dict[str, Any]:
+        """每条消息开头刷新一次位置规则（TTL 45 秒，命中缓存不查库）。
+
+        拿不到（没库/rule_config 坏了）也不抛：seat_policy 会回内置默认，
+        回复照发，绝不因为配置问题把客户晾着。
+        """
+        rules: Dict[str, Any] = {}
+        try:
+            from common.services.seat_policy import refresh_seat_rules
+
+            rules = await refresh_seat_rules(db_session)
+        except Exception as exc:
+            logger.warning(f"读取位置规则失败，用内置默认兜底：{exc}")
+        if not isinstance(rules, dict):
+            rules = {}
+        self._seat_rules_snapshot = rules
+        return rules
+
+    def _current_seat_rules(self) -> Dict[str, Any]:
+        """本轮生效的位置规则（闸门与提示词共用同一份）。"""
+        rules = getattr(self, "_seat_rules_snapshot", None)
+        return rules if isinstance(rules, dict) else _seat_rules(None)
+
+    def build_position_ask_rule(
+        self, ticket_quote: Optional[Dict[str, Any]] = None, rules: Any = None
+    ) -> str:
+        """「客户在问位置」这段硬规则：按配置的 sources.note + 模板拼出来。
+
+        老板改「同行票随机说明」「代拍挑不了话术」，这段提示词就跟着变；
+        代码里不再写死「同行票说随机、代拍说只能随机」。
+        """
+        try:
+            cfg = _seat_rules(rules if rules is not None else self._current_seat_rules())
+            if not bool(cfg.get("enabled", True)):
+                return ""
+            from common.services.seat_policy import infer_seat_source
+
+            templates = cfg.get("templates") if isinstance(cfg.get("templates"), dict) else {}
+            sources = cfg.get("sources") if isinstance(cfg.get("sources"), dict) else {}
+            source = infer_seat_source(
+                ticket_quote if isinstance(ticket_quote, dict) else None, cfg
+            )
+            ask_searchable = str(templates.get("position_ask_searchable") or "").strip()
+            ask_locked = str(templates.get("position_ask_locked") or "").strip()
+            # 模板自带句号：拼进规则时去掉，避免「。。」
+            ask_searchable = ask_searchable.rstrip("。．. ")
+            ask_locked = ask_locked.rstrip("。．. ")
+
+            lines = [
+                "【客户在问位置（最高优先级）】",
+                "客户这一句问的是位置/座位：先反问一句他大概想要什么区域或者什么排，"
+                "说明是「帮他留意、看能不能找到」；不许承诺具体排、座位号，"
+                "也不许说某个区域一定有；不许因为问位置就少报或多报价格。",
+            ]
+            for key, label in (
+                ("owned", "自有票"),
+                ("group", "同行票"),
+                ("daipai", "代拍"),
+                ("none", "没票"),
+            ):
+                item = sources.get(key) if isinstance(sources.get(key), dict) else {}
+                if not item:
+                    continue
+                area_mode = str(item.get("report_area") or "on_request")
+                bits: List[str] = []
+                if area_mode == "always":
+                    bits.append("区域可以直接说")
+                elif area_mode == "on_request":
+                    bits.append("客户问了区域才报，没问就先不说")
+                else:
+                    bits.append("区域一个字都不提")
+                if bool(item.get("promise_row")) and bool(item.get("promise_seat_no")):
+                    bits.append("库存里真有这个位置才可以承诺排位和座位号")
+                else:
+                    bits.append("不承诺具体排、座位号")
+                if bool(item.get("search_position")) and ask_searchable:
+                    bits.append(f"帮找话术：{ask_searchable}")
+                elif ask_locked:
+                    bits.append(f"挑不了话术：{ask_locked}")
+                note = str(item.get("note") or "").strip()
+                if note:
+                    bits.append(f"随机说明：{note}")
+                suffix = "（本次）" if key == source else ""
+                lines.append(f"- {label}{suffix}：" + "；".join(bits) + "。")
+            return "\n".join(lines)
+        except Exception as exc:
+            logger.warning(f"位置提示词生成失败，本轮不加这段规则：{exc}")
+            return ""
+
+    def build_position_ask_reply(
+        self,
+        message: str,
+        ticket_quote: Optional[Dict[str, Any]],
+        rules: Any = None,
+    ) -> str:
+        """客户纯问位置时的确定性回复：反问想要什么位置，不报价、不许承诺。
+
+        两条话术都读配置 templates.position_ask_searchable / position_ask_locked；
+        能不能帮找读 sources[source].search_position（票务字段只在推不出货源时用）。
+        返回空串表示这条不是纯问位置，走正常链路。
+        """
+        try:
+            if not isinstance(ticket_quote, dict):
+                return ""
+            cfg = _seat_rules(rules if rules is not None else self._current_seat_rules())
+            # 位置/区域规则整体关掉：不做位置分流，交给模型按人设说
+            if not bool(cfg.get("enabled", True)):
+                return ""
+            if not self.detect_position_ask(message, cfg):
+                return ""
+            from common.services.seat_policy import infer_seat_source, render_seat_template
+
+            templates = cfg.get("templates") if isinstance(cfg.get("templates"), dict) else {}
+            sources = cfg.get("sources") if isinstance(cfg.get("sources"), dict) else {}
+            source = infer_seat_source(ticket_quote, cfg)
+            if source and isinstance(sources.get(source), dict):
+                can_search = bool(sources[source].get("search_position", True))
+            else:
+                policy = ticket_quote.get("seat_policy")
+                if isinstance(policy, dict) and "can_search_position" in policy:
+                    raw = policy.get("can_search_position")
+                    if isinstance(raw, str):
+                        can_search = raw.strip().lower() in ("1", "true", "yes", "y", "是")
+                    else:
+                        can_search = bool(raw)
+                else:
+                    # 老数据没有这个字段：代拍按不能挑位置处理，其他按可以帮找
+                    can_search = not bool(ticket_quote.get("_daipai"))
+            key = "position_ask_searchable" if can_search else "position_ask_locked"
+            note = ""
+            if source and isinstance(sources.get(source), dict):
+                note = str(sources[source].get("note") or "").strip()
+            reply = render_seat_template(
+                str(templates.get(key) or ""), note=note, area_note=note
+            )
+            return reply or ""
+        except Exception as exc:
+            logger.warning(f"位置追问判定异常，走正常链路：{exc}")
+            return ""
 
     @staticmethod
     def extract_slots(message: str, known_faces: Any = None) -> Dict[str, Any]:
@@ -1636,6 +1963,9 @@ class AIReplyEngine:
                 settings = await self.get_ai_settings(cookie_id, db_session)
                 if not settings.get("ai_enabled"):
                     return None
+                # 位置/区域规则：每条消息刷一次（TTL 45 秒，命中缓存不查库）。
+                # 闸门与提示词共用这一份，老板页面改规则，下一轮就按新口径说。
+                settings["seat_rules"] = await self._refresh_seat_rules(db_session)
                 # 介入深度：调用方没指定就用账号设置；off 表示不该调 AI
                 _chat_mode = str(chat_mode or settings.get("ai_chat_mode") or "quote_guide").strip().lower()
                 if _chat_mode not in AI_CHAT_MODES:
@@ -1666,6 +1996,19 @@ class AIReplyEngine:
                         f"【{cookie_id}】AI 回复前检测到人工回复暂停：buyer_id={user_id}, item_id={item_id}"
                     )
                     return None
+                
+                # 客户纯追问位置：不报价、不许承诺，先反问他要什么位置。
+                # 必须在调模型之前分流，否则模型会自己编「3排/内场肯定有」。
+                # 话术读配置（templates.position_ask_searchable / position_ask_locked）。
+                _position_reply = self.build_position_ask_reply(
+                    message, ticket_quote, settings.get("seat_rules")
+                )
+                if _position_reply:
+                    logger.info(f"【{cookie_id}】客户问位置，直接反问位置意图")
+                    await self._save_ai_message_with_retry(
+                        cookie_id, chat_id, user_id, item_id, _position_reply, "position"
+                    )
+                    return _position_reply
                 
                 # 获取对话历史
                 context_stmt = (
@@ -1759,6 +2102,7 @@ class AIReplyEngine:
                     account_notes=str(settings.get("ai_account_notes") or ""),
                     item_knowledge=item_knowledge,
                     session_slots=session_slots,
+                    seat_rules=settings.get("seat_rules"),
                 )
                 
                 # 构建商品信息
@@ -1937,6 +2281,9 @@ class AIReplyEngine:
         if _chat_mode not in AI_CHAT_MODES:
             _chat_mode = "quote_guide"
 
+        # 位置/区域规则：试聊与真回复同一份配置（TTL 缓存，不额外压库）
+        settings["seat_rules"] = await self._refresh_seat_rules(db_session)
+
         intent = self.detect_intent(message, cookie_id)
         _faq_raw, _faq_reply, _faq_ok, _faq_reason = self.match_faq_guarded(
             message,
@@ -1955,6 +2302,22 @@ class AIReplyEngine:
                 "reason": "faq_hit" if _faq_ok else f"faq_guard:{_faq_reason}",
                 "intent": intent,
                 "system_prompt": "（固定问答命中，未调用模型）",
+            })
+            return result
+
+        # 客户纯追问位置：和真回复同一套分流（反问位置、不报价、不许承诺）
+        _position_reply = self.build_position_ask_reply(
+            message, ticket_quote, settings.get("seat_rules")
+        )
+        if _position_reply:
+            result.update({
+                "ok": True,
+                "raw": "",
+                "reply": _position_reply,
+                "guarded": False,
+                "reason": "position_ask",
+                "intent": intent,
+                "system_prompt": "（客户问位置：直接反问想要什么位置，未调用模型）",
             })
             return result
 
@@ -1989,6 +2352,7 @@ class AIReplyEngine:
             account_notes=str(settings.get("ai_account_notes") or ""),
             item_knowledge=item_knowledge,
             session_slots=session_slots,
+            seat_rules=settings.get("seat_rules"),
         )
 
         info = item_info or {}

@@ -106,3 +106,13 @@
 - 教学文档：`docs/新手入门-AI客服是怎么工作的.md`（7 步链路、豆包 5 步对照、RAG 三种类型、位置规则、自查方法）。
 - 回归：票务 27/27 + 契约 6/6；闲鱼 15/15×2 + 契约 6/6。改前 tag `rollback-20261207-before-p2`。
 - **未做**：LangExtract 低置信兜底、未成交原因打标、真实成交回写（order_no）、代拍真实群数据端到端。
+
+## 位置口径与规则配置化（2026-12-07 20:40）
+- **同行票默认不报区域**：只说「SVIP票面，位置随机」；客户问区域才报；追问位置只反问「大概想要什么区域/排，我看看能不能找到」，不承诺不报价；代拍连区域都不提。VIP/SVIP 是**票面档位不是区域**，已从 area_words 与回复侧区域识别移除。
+- **配置单一来源**：`xy_system_settings.ai.seat_rules`（JSON）。闲鱼侧随 `/api/ask` 请求体 `seatRules` 把三档 `report_area` 传给票务，票务兜底文案用同一份；没传用票务默认（一致）。
+- 配置内容：`sources.{owned,group,daipai}.{report_area,promise_row,promise_seat_no,search_position,note}`、`area_words`、`position_words`、`templates`（6 条）、`guards`（price/seat_promise/area_disclosure/image_price/invented_day/banned_words）。
+- 接口 `/api/v1/seat-rules`（GET 登录 / save+reset 管理员），页面 `localhost:9000/seat-rules`「位置与话术规则」；改完最多 15 秒生效（seat_policy 缓存 TTL 15s）。
+- 区域披露只对 `level=yes/list` 生效；catalog 介绍「位置分内场、看台」不算承诺，也别硬剥（会留「…680，和。」残句）。
+- 仍写死在代码里（已在教学文档列明）：排位/号座识别正则、价格合法性校验、日期闸、意图五分类。
+- **坑**：本仓鉴权失败返回 **HTTP 200 + body.code=401**，测试要判 body.code，不能只看 HTTP 状态。
+- 回归：`tests/seat_rules_regression.py` 17 条；票务 27/27 + 契约 6/6；闲鱼 15/15×2 + 契约 6/6。改前 tag `rollback-20261207-before-seatask`。

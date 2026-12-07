@@ -27,6 +27,7 @@ from . import (
     quote_templates,
     funnel,
     policy_kb,
+    seat_rules,
     ai_playbook,
     ai_global,
     pending_confirm,
@@ -245,6 +246,9 @@ api_router.include_router(policy_kb.router, tags=["政策知识库"])
 
 # 数据漏斗（/api/v1/funnel）：基于 xy_quote_events 的询价→报出→下单统计
 api_router.include_router(funnel.router, tags=["数据漏斗"])
+
+# 位置与话术规则（/api/v1/seat-rules）：页面可配置，不写死在代码里
+api_router.include_router(seat_rules.router, tags=["位置与话术规则"])
 
 
 __all__ = ["api_router"]

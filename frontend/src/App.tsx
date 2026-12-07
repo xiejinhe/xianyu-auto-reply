@@ -83,6 +83,7 @@ const AutoReplyLogs = React.lazy(() => import('@/pages/autoReplyLogs/AutoReplyLo
 const TicketBridge = React.lazy(() => import('@/pages/ticketBridge/TicketBridge'))
 const OwnedTickets = React.lazy(() => import('@/pages/ownedTickets/OwnedTickets').then(m => ({ default: m.OwnedTickets })))
 const QuoteTemplates = React.lazy(() => import('@/pages/quoteTemplates/QuoteTemplates').then(m => ({ default: m.QuoteTemplates })))
+const SeatRules = React.lazy(() => import('@/pages/seatRules/SeatRules').then(m => ({ default: m.SeatRulesPage })))
 const PolicyKb = React.lazy(() => import('@/pages/policyKb/PolicyKb').then(m => ({ default: m.PolicyKb })))
 const FunnelBoard = React.lazy(() => import('@/pages/funnel/FunnelBoard').then(m => ({ default: m.FunnelBoard })))
 const AIPlaybook = React.lazy(() => import('@/pages/aiPlaybook/AIPlaybook').then(m => ({ default: m.AIPlaybook })))
@@ -363,6 +364,8 @@ function App() {
             <Route path="owned-tickets" element={<OwnedTickets />} />
             <Route path="item-profiles" element={<ItemProfiles />} />
             <Route path="quote-templates" element={<QuoteTemplates />} />
+            {/* 位置与话术规则（页面可配置，不写死在代码里） */}
+            <Route path="seat-rules" element={<SeatRules />} />
             {/* 政策知识库（条款类问答） */}
             <Route path="policy-kb" element={<PolicyKb />} />
             <Route path="ai-playbook" element={<AIPlaybook />} />
