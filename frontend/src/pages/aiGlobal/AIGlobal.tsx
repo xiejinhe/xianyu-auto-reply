@@ -4,11 +4,12 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import {
-  Bot, Check, FileText, KeyRound, Loader2, RotateCcw, Save, Send, ShieldAlert, Sparkles, Upload,
+  Bot, Check, FileText, FlaskConical, KeyRound, Loader2, RotateCcw, Save, Send, ShieldAlert,
+  Sparkles, Trash2, Upload,
 } from 'lucide-react'
 import {
-  chatGlobalRules, getGlobalAI, listGlobalModels, saveGlobalAI, uploadGlobalRules,
-  type GlobalAIConfig,
+  chatGlobalRules, getGlobalAI, listGlobalModels, previewAIReply, saveGlobalAI, uploadGlobalRules,
+  type GlobalAIConfig, type PreviewResult,
 } from '@/api/aiGlobal'
 import { useUIStore } from '@/store/uiStore'
 
@@ -31,6 +32,21 @@ interface Turn {
   content: string
   suggested?: string
 }
+
+/** 沙盒试聊的一轮：assistant 那侧带上这次跑链路的全部细节 */
+interface PreviewTurn {
+  role: 'user' | 'assistant'
+  content: string
+  meta?: PreviewResult
+}
+
+const PREVIEW_EXAMPLES = [
+  '21号的980还有吗',
+  '都有什么票面',
+  '预算1000以内能拿到吗',
+  '太贵了，能再便宜点吗',
+  '你是真人还是机器人',
+]
 
 function buildDefaultPlaybook(catalog: GlobalAIConfig['catalog']) {
   return {
@@ -68,6 +84,15 @@ export function AIGlobal() {
   const fileRef = useRef<HTMLInputElement>(null)
   const chatEndRef = useRef<HTMLDivElement>(null)
 
+  // 沙盒试聊：你当客户，它按线上同一条链路回话，但不发给任何人
+  const [pvAccount, setPvAccount] = useState('2207900297890')
+  const [pvTemplateId, setPvTemplateId] = useState('')
+  const [pvItemId, setPvItemId] = useState('')
+  const [pvInput, setPvInput] = useState('')
+  const [pvTurns, setPvTurns] = useState<PreviewTurn[]>([])
+  const [pvSending, setPvSending] = useState(false)
+  const pvEndRef = useRef<HTMLDivElement>(null)
+
   useEffect(() => {
     getGlobalAI()
       .then((data) => {
@@ -92,6 +117,36 @@ export function AIGlobal() {
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [turns])
+
+  useEffect(() => {
+    pvEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+  }, [pvTurns])
+
+  const trySend = async (text?: string) => {
+    const msg = (text ?? pvInput).trim()
+    if (!msg || pvSending) return
+    const history = pvTurns.map((t) => ({ role: t.role, content: t.content }))
+    setPvTurns((prev) => [...prev, { role: 'user', content: msg }])
+    setPvInput('')
+    setPvSending(true)
+    try {
+      const res = await previewAIReply({
+        account_id: pvAccount.trim(),
+        message: msg,
+        template_id: pvTemplateId.trim(),
+        item_id: pvItemId.trim(),
+        history: history.slice(-10),
+      })
+      setPvTurns((prev) => [...prev, { role: 'assistant', content: res.reply || '（它一个字没说）', meta: res }])
+    } catch (err: any) {
+      setPvTurns((prev) => [
+        ...prev,
+        { role: 'assistant', content: `没跑通：${err?.message || '未知错误'}` },
+      ])
+    } finally {
+      setPvSending(false)
+    }
+  }
 
   const handleSave = async () => {
     setSaving(true)
@@ -436,6 +491,106 @@ export function AIGlobal() {
               <Check className="w-3.5 h-3.5" /> 采纳为规则
             </button>
           )}
+        </div>
+      </section>
+
+      <section className="rounded-xl border border-emerald-200 dark:border-emerald-900/50 bg-white dark:bg-slate-800/40 p-5">
+        <div className="flex items-center gap-2 mb-1">
+          <FlaskConical className="w-4 h-4 text-emerald-600" />
+          <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">沙盒试聊（不发消息，随便试）</h3>
+        </div>
+        <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
+          你打字当客户，它走的是线上同一条链路：账号设置 → 票务报价 → 拼提示词 → 模型 → 价格和红线闸门。
+          区别只有一个：<b>不发给任何真人，也不写聊天记录</b>。改完规则、换完模型，先在这儿看它怎么接话。
+        </p>
+
+        <div className="grid gap-2 sm:grid-cols-3 mb-3">
+          <div className="space-y-1">
+            <label className="text-[11px] font-medium text-slate-600 dark:text-slate-300">账号ID</label>
+            <input value={pvAccount} onChange={(e) => setPvAccount(e.target.value)}
+              className="input-ios w-full text-xs" placeholder="2207900297890" />
+          </div>
+          <div className="space-y-1">
+            <label className="text-[11px] font-medium text-slate-600 dark:text-slate-300">票务模板ID（可不填）</label>
+            <input value={pvTemplateId} onChange={(e) => setPvTemplateId(e.target.value)}
+              className="input-ios w-full text-xs" placeholder="不填就按问题自动认明星" />
+          </div>
+          <div className="space-y-1">
+            <label className="text-[11px] font-medium text-slate-600 dark:text-slate-300">商品ID（可不填）</label>
+            <input value={pvItemId} onChange={(e) => setPvItemId(e.target.value)}
+              className="input-ios w-full text-xs" placeholder="填了才带商品档案；代拍会走价目表" />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-2 mb-3">
+          {PREVIEW_EXAMPLES.map((example) => (
+            <button key={example} type="button" onClick={() => trySend(example)} disabled={pvSending}
+              className="rounded-full border border-slate-200 dark:border-slate-600 px-3 py-1 text-[11px] text-slate-600 dark:text-slate-300 hover:border-emerald-300 dark:hover:border-emerald-600 disabled:opacity-50">
+              {example}
+            </button>
+          ))}
+        </div>
+
+        <div className="h-80 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/30 p-3 space-y-3">
+          {pvTurns.length === 0 && (
+            <p className="text-xs text-slate-400 text-center pt-20">
+              上面点一句，或者下面打字。就当你是客户，看看它会怎么回。
+            </p>
+          )}
+          {pvTurns.map((turn, idx) => (
+            <div key={idx} className={`flex ${turn.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+              <div className="max-w-[85%]">
+                <div className={`rounded-lg px-3 py-2 text-xs leading-relaxed whitespace-pre-wrap ${turn.role === 'user' ? 'bg-blue-600 text-white' : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700'}`}>
+                  {turn.content}
+                </div>
+                {turn.meta && (
+                  <div className="mt-1 space-y-0.5 text-[10px] leading-relaxed text-slate-500 dark:text-slate-400">
+                    <div className="flex flex-wrap gap-x-2 gap-y-0.5">
+                      <span className={turn.meta.guarded ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'}>
+                        {turn.meta.guarded ? '闸门：拦下 → 回退模板' : '闸门：放行'}
+                      </span>
+                      {turn.meta.ticket?.has_quote && (
+                        <span>
+                          票务：{turn.meta.ticket.level || '?'}
+                          {turn.meta.ticket.template ? ` · ${turn.meta.ticket.template}` : ''}
+                          {turn.meta.ticket.daipai ? ' · 代拍' : ''}
+                        </span>
+                      )}
+                      <span>{turn.meta.model || '?'} · {turn.meta.elapsed_ms ?? 0}ms</span>
+                    </div>
+                    {turn.meta.reason && <div>原因：{turn.meta.reason}</div>}
+                    <details>
+                      <summary className="cursor-pointer select-none">看模型原话 / 意图</summary>
+                      <div className="mt-1 space-y-1 whitespace-pre-wrap">
+                        <div>模型原话：{turn.meta.raw || '（空）'}</div>
+                        <div>识别意图：{turn.meta.intent || '（没识别出来）'}</div>
+                      </div>
+                    </details>
+                  </div>
+                )}
+              </div>
+            </div>
+          ))}
+          {pvSending && (
+            <div className="text-xs text-slate-400 flex items-center gap-1">
+              <Loader2 className="w-3 h-3 animate-spin" /> 正在跑链路（报价 → 提示词 → 模型 → 闸门）…
+            </div>
+          )}
+          <div ref={pvEndRef} />
+        </div>
+
+        <div className="flex gap-2 mt-3">
+          <input value={pvInput} onChange={(e) => setPvInput(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') trySend() }}
+            className="input-ios flex-1" placeholder="客户会怎么说？比如：24号1880的两张还有吗" />
+          <button type="button" onClick={() => trySend()} disabled={pvSending || !pvInput.trim()}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50">
+            <Send className="w-3.5 h-3.5" /> 试一句
+          </button>
+          <button type="button" onClick={() => { setPvTurns([]); setPvInput('') }} disabled={pvSending || pvTurns.length === 0}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-600 px-3 py-2 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700/40 disabled:opacity-50">
+            <Trash2 className="w-3.5 h-3.5" /> 清空
+          </button>
         </div>
       </section>
     </div>

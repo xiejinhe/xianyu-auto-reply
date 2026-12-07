@@ -72,6 +72,17 @@ class ChatPayload(BaseModel):
     messages: list[Dict[str, str]] = []
 
 
+class PreviewPayload(BaseModel):
+    """沙盒试聊：一句客户消息，跑完整链路，不发消息。"""
+
+    account_id: str
+    message: str
+    template_id: str = ""
+    item_id: str = ""
+    history: list[Dict[str, str]] = []
+    chat_mode: str = ""
+
+
 def _parse_teach_result(raw: str) -> Dict[str, str]:
     """兼容模型直接吐正文和吐 JSON 两种写法。"""
     text = (raw or "").strip()
@@ -229,6 +240,32 @@ async def chat_global_rules(
             "system_prompt": system_prompt,
         },
     )
+
+
+@router.post("/preview")
+async def preview_ai_reply(
+    payload: PreviewPayload,
+    current_user: User = Depends(deps.get_current_active_user),
+):
+    """沙盒试聊：转发给 WebSocket 进程跑真实 AI 链路，结果不发送、不落库。"""
+    from app.services.websocket_client import WebSocketServiceClient
+
+    client = WebSocketServiceClient()
+    url = f"{client.base_url}/internal/ai/preview"
+    try:
+        # 一次试聊要花一次模型钱，失败不许自动重试
+        data = await client.http_client.post(
+            url, json=payload.model_dump(), timeout=90, max_retries=1
+        )
+    except Exception as exc:
+        return ApiResponse(success=False, message=f"试聊请求失败：{exc}")
+
+    if not isinstance(data, dict):
+        return ApiResponse(success=False, message="试聊返回格式不对")
+    if not data.get("success"):
+        detail = (data.get("data") or {}).get("error") or data.get("detail") or "试聊失败"
+        return ApiResponse(success=False, message=str(detail))
+    return ApiResponse(success=True, data=data.get("data") or {})
 
 
 @router.post("/models")

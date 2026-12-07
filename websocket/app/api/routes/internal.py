@@ -3221,3 +3221,93 @@ async def system_self_restart():
         "message": result.get("message") or "",
         "data": {"mode": result.get("mode")},
     }
+
+
+# ===================== AI 沙盒试聊 =====================
+
+class AIPreviewRequest(BaseModel):
+    """沙盒试聊：只跑链路，不发消息、不写库。"""
+
+    account_id: str
+    message: str
+    template_id: str = ""      # 指定票务模板；空=按商品名/问题自动认
+    item_id: str = ""          # 指定闲鱼商品；代拍商品会走价目表
+    history: list[dict] = []   # [{role, content}]，最近几条，只用于听懂上下文
+    chat_mode: str = ""        # off/quote_only/quote_guide/full；空=跟账号设置
+
+
+@router.post("/ai/preview")
+async def ai_preview(request: AIPreviewRequest):
+    """把一句「客户会说的话」跑一遍真实 AI 链路，返回它最终会发什么。
+
+    链路和线上完全一致：账号设置 → 票务报价 → 系统提示词 → 模型 → 价格/红线闸门。
+    区别只有一个：结果不保存、不发送。
+    """
+    from common.db.session import async_session_maker
+    from app.services.xianyu.ai_reply_engine import get_ai_reply_engine
+    from app.services.xianyu.ticket_price_bridge import ask_ticket
+    from common.services.item_profile_service import (
+        build_daipai_ticket,
+        is_daipai,
+        load_item_profile,
+        render_item_knowledge,
+    )
+
+    account_id = (request.account_id or "").strip()
+    message = (request.message or "").strip()
+    if not account_id or not message:
+        raise HTTPException(status_code=400, detail="account_id 和 message 都不能为空")
+
+    engine = get_ai_reply_engine()
+    async with async_session_maker() as session:
+        ticket_quote = None
+        item_knowledge = ""
+        item_info = {}
+        profile = None
+
+        if request.item_id:
+            profile = await load_item_profile(session, account_id, request.item_id)
+        if profile is not None:
+            item_knowledge = render_item_knowledge(profile)
+            item_info = {
+                "title": getattr(profile, "name", "") or "（试聊商品）",
+                "price": "未知",
+                "desc": item_knowledge,
+            }
+            if is_daipai(profile):
+                # 代拍：价目表自带最低/最高，不查群
+                ticket_quote = build_daipai_ticket(profile, message)
+
+        if ticket_quote is None:
+            hint = str(getattr(profile, "name", "") or "") if profile is not None else ""
+            asked = await ask_ticket(
+                message,
+                quote_hint=hint,
+                account_id=account_id,
+                template_id=request.template_id,
+                use_cache=False,     # 试聊要看到最新价，不许吃 45 秒缓存
+                ignore_enabled=True,  # 票务桥没开也能试
+            )
+            if asked and asked.get("ok"):
+                ticket_quote = asked
+
+        result = await engine.preview_reply(
+            cookie_id=account_id,
+            message=message,
+            db_session=session,
+            ticket_quote=ticket_quote,
+            history=request.history,
+            chat_mode=request.chat_mode or None,
+            item_info=item_info,
+            item_knowledge=item_knowledge,
+        )
+
+    tq = ticket_quote or {}
+    result["ticket"] = {
+        "level": tq.get("level") or "",
+        "reply": tq.get("reply") or tq.get("answer") or "",
+        "template": tq.get("matched_template") or "",
+        "daipai": bool(tq.get("_daipai")),
+        "has_quote": bool(tq),
+    }
+    return {"success": bool(result.get("ok")), "data": result}

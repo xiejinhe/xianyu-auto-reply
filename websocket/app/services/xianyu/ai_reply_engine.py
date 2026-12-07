@@ -1264,17 +1264,8 @@ class AIReplyEngine:
                 if ticket_quote is not None:
                     # 票务模式：价格已经由票务系统算死，议价空间不在 AI 手里。
                     # 历史只用于听懂客户在说什么（追问/质疑/换话题），历史里的价格一律作废。
-                    user_prompt = f"""商品信息：
-{item_desc}
-
-最近对话（只用来理解客户在说什么：里面出现过的价格、日期、票面都已作废，不许复述、不许引用，一切以【本次报价】为准）：
-{context_str or "（这是本次会话的第一句）"}
-
-用户消息：{message}
-
-接住客户当前这句话：他在追问、质疑、砍价或换话题，就先正面回应他的问题，再按【本次报价】说事实；不要重复上一句说过的话，不要答别的事。
-客户这一句如果是质疑或反驳上一句，先认一句"是我没说清"，再问清他要哪一档/哪一天，这一句不要重复报同一个价；正常问价直接报，不要用这句。
-按要求回一句能直接发出去的话。价格和位置只能照【本次报价】说，不许自己算、不许让价："""
+                    # 正文抽到 ticket_user_prompt()，沙盒试聊复用同一份，防止两处写法跑偏。
+                    user_prompt = self.ticket_user_prompt(item_desc, context_str, message)
                 else:
                     user_prompt = f"""商品信息：
 {item_desc}
@@ -1365,6 +1356,148 @@ class AIReplyEngine:
             logger.error(f"【{cookie_id}】AI回复生成失败: {type(e).__name__}: {e}")
             return None
     
+    def ticket_user_prompt(self, item_desc: str, context_str: str, message: str) -> str:
+        """票务模式的 user 消息正文。
+
+        真回复（generate_reply）和沙盒试聊（preview_reply）都调这一个方法，
+        改提示词只改这里，两边不会跑偏。
+        """
+        return f"""商品信息：
+{item_desc}
+
+最近对话（只用来理解客户在说什么：里面出现过的价格、日期、票面都已作废，不许复述、不许引用，一切以【本次报价】为准）：
+{context_str or "（这是本次会话的第一句）"}
+
+用户消息：{message}
+
+接住客户当前这句话：他在追问、质疑、砍价或换话题，就先正面回应他的问题，再按【本次报价】说事实；不要重复上一句说过的话，不要答别的事。
+客户这一句如果是质疑或反驳上一句，先认一句"是我没说清"，再问清他要哪一档/哪一天，这一句不要重复报同一个价；正常问价直接报，不要用这句。
+按要求回一句能直接发出去的话。价格和位置只能照【本次报价】说，不许自己算、不许让价："""
+
+    async def preview_reply(
+        self,
+        cookie_id: str,
+        message: str,
+        db_session: AsyncSession,
+        ticket_quote: Optional[Dict[str, Any]] = None,
+        history: Optional[List[Dict[str, Any]]] = None,
+        chat_mode: Optional[str] = None,
+        item_info: Optional[Dict[str, Any]] = None,
+        item_knowledge: str = "",
+    ) -> Dict[str, Any]:
+        """沙盒试聊：走和真回复一模一样的链路，但**不写库、不发消息**。
+
+        链路：账号设置 → 系统提示词 → user 提示词 → 调模型 → 价格/红线闸门。
+        返回里同时给出「模型原话」和「最终发出去的话」，方便老板看出是模型跑偏，
+        还是被闸门拦回来了。
+        """
+        result: Dict[str, Any] = {
+            "ok": False, "raw": "", "reply": "", "guarded": False, "reason": "",
+            "model": "", "provider_type": "", "elapsed_ms": 0,
+            "system_prompt": "", "user_prompt": "", "intent": "",
+        }
+        settings = await self.get_ai_settings(cookie_id, db_session)
+        if not (settings.get("api_key") or "").strip():
+            # 账号 ID 填错/账号没配过：退回「全局配置 + 空账号设置」，
+            # 只要总控里有 Key，试聊就还能跑，不至于卡在第一步。
+            settings = await self._load_effective_settings({}, db_session)
+        if not (settings.get("api_key") or "").strip():
+            result["error"] = "拿不到 API Key：先在「AI 总控」填 Key 并保存"
+            return result
+
+        _chat_mode = str(chat_mode or settings.get("ai_chat_mode") or "quote_guide").strip().lower()
+        if _chat_mode not in AI_CHAT_MODES:
+            _chat_mode = "quote_guide"
+
+        intent = self.detect_intent(message, cookie_id)
+        custom_prompts = settings.get("custom_prompts", "")
+        if isinstance(custom_prompts, str) and custom_prompts:
+            try:
+                custom_prompts = json.loads(custom_prompts)
+            except Exception:
+                custom_prompts = {}
+        elif not isinstance(custom_prompts, dict):
+            custom_prompts = {}
+
+        system_prompt = self.compose_system_prompt(
+            intent=intent,
+            custom_prompts=custom_prompts,
+            persona=str(settings.get("ai_persona") or ""),
+            ticket_quote=ticket_quote,
+            question=message,
+            chat_mode=_chat_mode,
+            playbook=settings.get("ai_playbook") or None,
+            global_rules=str(settings.get("global_rules") or ""),
+            account_notes=str(settings.get("ai_account_notes") or ""),
+            item_knowledge=item_knowledge,
+        )
+
+        info = item_info or {}
+        item_desc = f"商品标题: {self._shorten_text(info.get('title', '（试聊）'), 120)}\n"
+        item_desc += f"商品价格: {info.get('price', '未知')}元\n"
+        item_desc += f"商品描述: {self._extract_readable_item_desc(info.get('desc', ''))}"
+
+        history_limit = 6 if ticket_quote is not None else 10
+        ctx = [h for h in (history or []) if str(h.get("content") or "").strip()]
+        context_str = "\n".join(
+            f"{h.get('role') or 'user'}: {h.get('content')}" for h in ctx[-history_limit:]
+        )
+
+        if ticket_quote is not None:
+            user_prompt = self.ticket_user_prompt(item_desc, context_str, message)
+        else:
+            user_prompt = f"""商品信息：
+{item_desc}
+
+对话历史：
+{context_str}
+
+用户消息：{message}
+
+请根据以上信息生成回复："""
+
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ]
+        result["system_prompt"] = system_prompt
+        result["user_prompt"] = user_prompt
+        result["intent"] = intent
+        result["model"] = str(settings.get("model_name") or "")
+        result["provider_type"] = normalize_ai_provider_type(
+            settings.get("provider_type"), settings.get("base_url"), settings.get("model_name")
+        )
+
+        started = time.time()
+        try:
+            if result["provider_type"] == "dashscope_app":
+                reply = await self._call_dashscope_api(settings, messages)
+            elif result["provider_type"] == "gemini":
+                reply = await self._call_gemini_api(settings, messages)
+            elif result["provider_type"] == "anthropic":
+                reply = await self._call_anthropic_api(settings, messages)
+            else:
+                reply = await self._call_openai_api(settings, messages)
+        except Exception as exc:
+            result["elapsed_ms"] = int((time.time() - started) * 1000)
+            result["error"] = f"模型调用失败：{type(exc).__name__}: {exc}"
+            return result
+        result["elapsed_ms"] = int((time.time() - started) * 1000)
+
+        raw = str(reply or "").strip()
+        result["raw"] = raw
+        if not raw:
+            result["error"] = "模型没吐内容（超时、Key 失效或额度用完）"
+            return result
+
+        final, passed, reason = self.guard_ticket_reply(
+            raw, ticket_quote, settings.get("ai_playbook") or None,
+            question=message,
+            extra_forbidden=settings.get("global_banned_words"),
+        )
+        result.update({"ok": True, "reply": final, "guarded": not passed, "reason": reason})
+        return result
+
     async def _save_ai_message_with_retry(
         self,
         cookie_id: str,

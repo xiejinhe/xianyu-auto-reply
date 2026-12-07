@@ -74,3 +74,39 @@ export async function listGlobalModels(): Promise<string[]> {
   if (!r.success || !r.data) throw new Error(r.message || '拉取模型失败')
   return r.data
 }
+
+export interface PreviewResult {
+  ok: boolean
+  raw: string
+  reply: string
+  guarded: boolean
+  reason: string
+  model: string
+  provider_type: string
+  elapsed_ms: number
+  intent: string
+  system_prompt: string
+  user_prompt: string
+  error?: string
+  ticket: {
+    level: string
+    reply: string
+    template: string
+    daipai: boolean
+    has_quote: boolean
+  }
+}
+
+/** 沙盒试聊：走真实 AI 链路，但结果不发送、不落库 */
+export async function previewAIReply(payload: {
+  account_id: string
+  message: string
+  template_id?: string
+  item_id?: string
+  history?: Array<{ role: string; content: string }>
+  chat_mode?: string
+}): Promise<PreviewResult> {
+  const r = await post<ApiResult<PreviewResult>>(`${PREFIX}/preview`, payload)
+  if (!r.success || !r.data) throw new Error(r.message || '试聊失败')
+  return r.data
+}

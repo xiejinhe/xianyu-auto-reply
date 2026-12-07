@@ -153,14 +153,25 @@ async def _load_owned_tickets(account_id: str, template_name: str) -> list[dict[
         return []
 
 
-async def ask_ticket(question: str, *, quote_hint: str = "", account_id: str = "") -> Optional[dict[str, Any]]:
+async def ask_ticket(
+    question: str,
+    *,
+    quote_hint: str = "",
+    account_id: str = "",
+    template_id: str = "",
+    use_cache: bool = True,
+    ignore_enabled: bool = False,
+) -> Optional[dict[str, Any]]:
     """问票务系统拿报价。返回 /api/ask 的完整结果，失败返回 None。
 
     quote_hint: 闲鱼商品标题（含明星名），用来判断查哪个模板的价。
     account_id: 闲鱼账号ID，用于读该号的自有票库存带给票务优先报。
+    template_id: 直接指定模板，跳过「按明星名猜模板」。
+    use_cache: 沙盒试聊要关掉缓存，否则改完价 45 秒内还看到旧价。
+    ignore_enabled: 沙盒试聊用——票务桥没开也要能问价。
     """
     cfg = get_settings()
-    if not cfg.ticket_bridge_enabled:
+    if not cfg.ticket_bridge_enabled and not ignore_enabled:
         return None
 
     q = (question or "").strip()
@@ -168,27 +179,37 @@ async def ask_ticket(question: str, *, quote_hint: str = "", account_id: str = "
         return None
 
     cache_key = (str(account_id or ""), q)
-    cached = _ask_cache.get(cache_key)
-    if cached and time.time() - cached[0] < _ASK_CACHE_TTL:
-        return dict(cached[1])
+    if use_cache:
+        cached = _ask_cache.get(cache_key)
+        if cached and time.time() - cached[0] < _ASK_CACHE_TTL:
+            return dict(cached[1])
 
     # 练习阶段：两个测试号互发时可能只发“1111”这种短句，也照样问一遍，
     # 好让老板在日志里看到桥的完整链路。
     try:
         async with httpx.AsyncClient() as client:
-            async with _tpl_lock:
-                templates = await _load_templates(client, cfg)
-            if not templates:
-                logger.warning("[票务桥] 票务系统还没有任何模板")
-                return None
+            if template_id:
+                # 指定了模板也去列表里认一下名字：自有票是按模板名读的
+                async with _tpl_lock:
+                    templates = await _load_templates(client, cfg)
+                tpl = next(
+                    (t for t in (templates or []) if str(t.get("_id")) == str(template_id)),
+                    None,
+                ) or {"_id": str(template_id), "name": ""}
+            else:
+                async with _tpl_lock:
+                    templates = await _load_templates(client, cfg)
+                if not templates:
+                    logger.warning("[票务桥] 票务系统还没有任何模板")
+                    return None
 
-            tpl = _pick_template(q, quote_hint, templates, cfg.ticket_bridge_template_name)
-            if not tpl:
-                logger.warning(
-                    f"[票务桥] 从“{q} / {quote_hint}”没认出明星，"
-                    f"兜底模板“{cfg.ticket_bridge_template_name}”也没找到"
-                )
-                return None
+                tpl = _pick_template(q, quote_hint, templates, cfg.ticket_bridge_template_name)
+                if not tpl:
+                    logger.warning(
+                        f"[票务桥] 从“{q} / {quote_hint}”没认出明星，"
+                        f"兜底模板“{cfg.ticket_bridge_template_name}”也没找到"
+                    )
+                    return None
             tpl_id = str(tpl.get("_id") or "")
             tpl_name = str(tpl.get("name") or "")
 
@@ -217,9 +238,10 @@ async def ask_ticket(question: str, *, quote_hint: str = "", account_id: str = "
                 return None
             data["matched_template"] = tpl_name
             # 写缓存（只用对客字段，内部成本不落缓存外传）
-            if len(_ask_cache) > 500:
-                _ask_cache.clear()
-            _ask_cache[cache_key] = (time.time(), dict(data))
+            if use_cache:
+                if len(_ask_cache) > 500:
+                    _ask_cache.clear()
+                _ask_cache[cache_key] = (time.time(), dict(data))
             return data
     except Exception as e:
         logger.warning(f"[票务桥] 调用票务系统失败（不影响原有自动回复）: {e}")
