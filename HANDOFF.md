@@ -4,7 +4,11 @@
 > 交接原因：换 WorkBuddy 账号，新账号没有旧的会话记忆
 > 接手顺序：先读本文 → 再读 `.workbuddy/memory/MEMORY.md` → 需要细节再看 `.workbuddy/memory/2026-12-03.md`
 
-> **⚠️ 2026-12-04 更新（以这段为准）**：第 10 节「8 个文件未提交 / 服务已停」已过时。
+> **⚠️ 2026-12-07 更新（最新，以此为准）**：新增「沙盒试聊」——AI 总控页最下面，填账号ID、自己当客户打字，AI 走真实链路（票务报价 → 提示词 → 模型 → 闸门）回话，但**不发消息不写库**。已提交 `9b7621a`（tag `ai-preview-sandbox-20261207`，改前 `rollback-20261207-before-preview`）。
+> 今天开机后 MySQL/Mongo/4000/8089/8090/9000 全部没起；**Mongo 必须用 `--dbpath D:\develop\Code\wx-cli-ticket\data\db`**，用 `D:\develop\MongoDB\mongod.cfg` 会得到空库（模板 0 个、AI 拿不到价）。
+> 细节、验收记录、恢复顺序见 `.workbuddy/memory/2026-12-07.md`。
+
+> **⚠️ 2026-12-04 更新**：第 10 节「8 个文件未提交 / 服务已停」已过时。
 > 上一版改动已入库 `c929af3`；AI 拟人化改造已入库 `9246b20`（回滚点 tag `rollback-20261204-before-ai-humanfix`）。
 > 8090 websocket 已启动（`/health` 200）；8089/4000/9000 在跑，8091 scheduler 未启。
 > 细节与验收见 `.workbuddy/memory/2026-12-04.md`。
