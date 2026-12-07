@@ -732,7 +732,40 @@ class AIReplyEngine:
             return True
         level = str(ticket_quote.get("level") or "")
         return level in ("", "no", "vague", "catalog", "maybe")
-    
+
+    def match_faq_guarded(
+        self,
+        question: str,
+        faq: Any,
+        ticket_quote: Optional[Dict[str, Any]] = None,
+        playbook: Any = None,
+        extra_forbidden: Any = None,
+        cookie_id: str = "",
+    ) -> tuple[str, str, bool, str]:
+        """固定问答命中后，和正常 AI 回复共用同一道 guard_ticket_reply。
+
+        返回 (原始话术, 最终话术, 是否放行, 原因)；未命中/不该命中时原始话术为空。
+        闸门拦下时直接拿 guard 的回退结果（票务原话或安全话术），绝不原样发出。
+        """
+        prefix = f"【{cookie_id}】" if cookie_id else ""
+        faq_raw = self.match_faq(question, faq)
+        if not faq_raw or not self._faq_allowed(ticket_quote):
+            return "", "", True, ""
+        final, passed, reason = self.guard_ticket_reply(
+            faq_raw,
+            ticket_quote,
+            playbook,
+            question=question,
+            extra_forbidden=extra_forbidden,
+        )
+        if passed:
+            logger.info(f"{prefix}固定问答命中，直接回：{final[:30]}")
+        else:
+            logger.warning(
+                f"{prefix}固定问答触发价格守卫（{reason}），已回退票务确定性报价"
+            )
+        return faq_raw, final, passed, reason
+
     async def _get_account(self, cookie_id: str, db_session: AsyncSession) -> Optional[XYAccount]:
         """获取账号信息"""
         stmt = select(XYAccount).where(XYAccount.account_id == cookie_id)
@@ -1243,10 +1276,17 @@ class AIReplyEngine:
                     return None
 
                 # 固定问答优先：老板配好的「取票/真假」等标准话术，命中即回，
-                # 不调模型、不花 token，也不可能被模型改字。
-                _faq_reply = self.match_faq(message, settings.get("global_faq"))
-                if _faq_reply and self._faq_allowed(ticket_quote):
-                    logger.info(f"【{cookie_id}】固定问答命中，直接回：{_faq_reply[:30]}")
+                # 不调模型、不花 token，也不可能被模型改字；但话术里的价格/日期
+                # 必须和正常 AI 回复走同一道票务闸门（同样的 quote/context/level）。
+                _, _faq_reply, _, _ = self.match_faq_guarded(
+                    message,
+                    settings.get("global_faq"),
+                    ticket_quote,
+                    settings.get("ai_playbook") or None,
+                    extra_forbidden=settings.get("global_banned_words"),
+                    cookie_id=cookie_id,
+                )
+                if _faq_reply:
                     return _faq_reply
 
                 if (
@@ -1510,14 +1550,21 @@ class AIReplyEngine:
             _chat_mode = "quote_guide"
 
         intent = self.detect_intent(message, cookie_id)
-        _faq_reply = self.match_faq(message, settings.get("global_faq"))
-        if _faq_reply and self._faq_allowed(ticket_quote):
+        _faq_raw, _faq_reply, _faq_ok, _faq_reason = self.match_faq_guarded(
+            message,
+            settings.get("global_faq"),
+            ticket_quote,
+            settings.get("ai_playbook") or None,
+            extra_forbidden=settings.get("global_banned_words"),
+            cookie_id=cookie_id,
+        )
+        if _faq_reply:
             result.update({
                 "ok": True,
-                "raw": _faq_reply,
+                "raw": _faq_raw,
                 "reply": _faq_reply,
-                "guarded": False,
-                "reason": "faq_hit",
+                "guarded": not _faq_ok,
+                "reason": "faq_hit" if _faq_ok else f"faq_guard:{_faq_reason}",
                 "intent": intent,
                 "system_prompt": "（固定问答命中，未调用模型）",
             })

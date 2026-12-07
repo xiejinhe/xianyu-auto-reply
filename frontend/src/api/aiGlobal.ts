@@ -70,7 +70,9 @@ export interface PendingConfirm {
 }
 
 export async function listPendingConfirm(): Promise<PendingConfirm[]> {
-  return await get<PendingConfirm[]>('/api/v1/pending-confirm')
+  const r = await get<ApiResult<PendingConfirm[]>>('/api/v1/pending-confirm')
+  if (!r.success) throw new Error(r.message || '读取待确认列表失败')
+  return r.data || []
 }
 
 export async function approvePendingConfirm(id: number): Promise<string> {

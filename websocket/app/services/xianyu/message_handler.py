@@ -987,11 +987,21 @@ class MessageHandler:
                     # 只更新我们自己的已读展示，不改闲鱼服务端状态，也不影响自动回复。
                     _sender_id = str(parsed.get("send_user_id") or "")
                     if message_id and _sender_id and _sender_id != "unknown":
+                        # read_at 必须取原消息报文里的毫秒时间戳（message["1"]["5"]），
+                        # 不能用 now：前端会把「发送时间 <= read_at 的自己消息」全部
+                        # 按已读兜底（ChatNew.tsx 的 peerReadAtRef 逻辑），now 会把
+                        # 历史消息一并误标。取不到就按接口默认 0（不传）。
+                        _raw = parsed.get("raw_message") or {}
+                        _raw_body = _raw.get("1") if isinstance(_raw, dict) else None
+                        _read_at = self._as_int(
+                            _raw_body.get("5") if isinstance(_raw_body, dict) else 0
+                        )
+                        _read_kwargs = {"read_at": _read_at} if _read_at > 0 else {}
                         schedule_peer_read_push(
-                            account_id=_sender_id,
+                            account_id=self.cookie_id,
                             cid=str(parsed.get("chat_id") or ""),
                             message_ids=[str(message_id)],
-                            read_at=int(time.time() * 1000),
+                            **_read_kwargs,
                         )
 
                     send_message = parsed.get("send_message", "")
