@@ -1142,6 +1142,21 @@ class AIReplyEngine:
             return True
         if slots.get("days") or slots.get("faces") or slots.get("qty") or slots.get("area"):
             return True
+        # 客户表态「随机就行」「都行」「无所谓」：在回应上一轮的位置话题，
+        # 同样要继承日期票面，否则票务自己猜一档，报价从 1400 漂成 1200。
+        if any(
+            w in text
+            for w in ("随机", "都行", "无所谓", "随便", "你定", "听你的", "都可以", "不限")
+        ):
+            return True
+        # 客户在问位置/区域（「是哪个区的」「有座位吗」）：明显还在聊上一轮那张票。
+        # 必须继承日期票面，否则票务拿到一个没有票面的问句会自己猜一档，
+        # 报价就从 1400 漂成 1200（线上实测踩过）。
+        try:
+            if detect_position_ask(text):
+                return True
+        except Exception:
+            pass
         # 「那21号呢」「还有呢」这类短追问：本身没槽位，但明显在接上一轮
         return bool(
             re.match(r"^(?:那|这|还有|别的|其他|其它)", text)
@@ -1264,6 +1279,27 @@ class AIReplyEngine:
         if inherited.get("qty") and slots.get("qty"):
             parts.append(f"{slots['qty']}张")
         return " ".join(p for p in parts if p).strip()
+
+    def expand_question_from_history(
+        self,
+        history: Any,
+        message: str,
+        *,
+        known_faces: Any = None,
+    ) -> str:
+        """试聊专用：按 history 补全问句，让沙盒和线上查的是同一句。
+
+        线上走 expand_ticket_question（进程内会话缓存）；试聊没有会话语义，
+        只能用请求里的 history 还原。不补全的话，客户第二句「是哪个区的」
+        「随机就行」会被票务当成没有票面的新问题，自己猜一档 → 沙盒价和
+        真实发出去的价对不上（实测 1400 漂成 1200）。
+        """
+        try:
+            slots = self.resolve_slots_from_history(history, message, known_faces=known_faces)
+            return self._slots_to_query(message, slots) or str(message or "").strip()
+        except Exception as exc:
+            logger.debug(f"试聊问句补全失败，按原句查价：{exc}")
+            return str(message or "").strip()
 
     def expand_ticket_question(
         self,

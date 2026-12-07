@@ -7,6 +7,7 @@
 
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -125,6 +126,36 @@ def main():
         not any(word in reply for word in ("固定", "号座", "保证")),
         "reply=" + reply[:160],
     )
+
+    # 5b. 多轮：已经报过 20号980=1400，客户接着问区域 / 说「随机就行」，
+    #     价格不许漂（线上实测漂成过 1200：票务把没有票面的问句自己猜了一档）
+    hist = [
+        {"role": "user", "content": "20号980多少钱"},
+        {"role": "assistant", "content": reply},
+    ]
+    for tag, q, must_quote in (
+        ("SEAT-11 问区域不把价格带跑", "是哪个区的啊", False),
+        ("SEAT-12 说随机就行价格仍是 1400", "行 随机就行", True),
+    ):
+        status, body = post(
+            XIANYU + "/api/v1/ai-global/preview",
+            {
+                "account_id": ACCOUNT,
+                "template_id": TPL_RONG,
+                "message": q,
+                "history": hist,
+            },
+            token,
+        )
+        data = (body or {}).get("data") or {}
+        r = str(data.get("reply") or "")
+        quoted = ("1400" in r) or ("1,400" in r)
+        broken = ("？，" in r) or ("?," in r)
+        check(
+            tag,
+            (quoted or not must_quote) and "1200" not in r and not broken,
+            "reply=" + r[:160],
+        )
 
     # 6. 配置接口：读得到、结构完整
     status, body = get(XIANYU + "/api/v1/seat-rules", token)

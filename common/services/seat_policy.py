@@ -601,9 +601,9 @@ def _seat_rewrite(text: str, cfg: Dict[str, Any], source: str, hit: str = "") ->
             clean = clean.replace(hit, "")
         clean = re.sub(r"[，,]{2,}", "，", clean).strip(" ，,。")
         if price_digits and price_digits not in re.sub(r"\D", "", clean):
-            clean = f"{clean}，{price}" if clean else price
+            clean = _append_clause(clean, price) if clean else price
         if note and note[:4] not in clean and "随机" not in clean:
-            clean = f"{clean}，{note}" if clean else note
+            clean = _append_clause(clean, note) if clean else note
         clean = re.sub(r"[，,]{2,}", "，", clean).strip(" ，,")
         rewritten = clean
     if rewritten and rewritten[-1] not in "。！？!":
@@ -767,6 +767,26 @@ def _first_price(text: str) -> str:
     return digits
 
 
+_SENTENCE_END = "。！？!?"
+
+
+def _append_clause(text: str, extra: str) -> str:
+    """把一句话接到正文后面。
+
+    正文已经收句（问号/句号/感叹号）就另起一句，绝不拼出
+    「你要哪一档？，位置随机安排」这种断句（线上实测出现过）。
+    """
+    clean = str(text or "").strip(" ，,")
+    tail = str(extra or "").strip()
+    if not clean:
+        return tail
+    if not tail:
+        return clean
+    if clean[-1] in _SENTENCE_END:
+        return clean + tail
+    return clean + "，" + tail
+
+
 def _rewrite_area(text: str, spans, cfg: Optional[Dict[str, Any]] = None) -> str:
     """被拦后的安全话术：去掉区域，保留票面/价格/日期/随机说明（不新增任何数字）。
 
@@ -781,7 +801,7 @@ def _rewrite_area(text: str, spans, cfg: Optional[Dict[str, Any]] = None) -> str
         if frag:
             clean = clean[: frag.start()] + f"¥{price} 一张" + clean[frag.end():]
         elif not re.search(rf"(?<!\d){price}(?!\d)", clean):
-            clean = f"{clean}，¥{price} 一张" if clean else f"¥{price} 一张"
+            clean = _append_clause(clean, f"¥{price} 一张") if clean else f"¥{price} 一张"
 
     note = _RANDOM_NOTE
     if isinstance(cfg, dict):
@@ -790,9 +810,9 @@ def _rewrite_area(text: str, spans, cfg: Optional[Dict[str, Any]] = None) -> str
     if "以实际出票为准" in clean:
         pass
     elif "位置随机" in clean or "随机" in clean:
-        clean = f"{clean}，以实际出票为准" if clean else note
+        clean = _append_clause(clean, "以实际出票为准") if clean else note
     else:
-        clean = f"{clean}，{note}" if clean else note
+        clean = _append_clause(clean, note) if clean else note
 
     clean = re.sub(r"[，,]{2,}", "，", clean).strip(" ，,")
     # 剥掉区域后容易留下「…的，¥3800」这种悬空的「的」：只清理跟在标点后的那种，

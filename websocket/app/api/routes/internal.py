@@ -3280,8 +3280,11 @@ async def ai_preview(request: AIPreviewRequest):
 
         if ticket_quote is None:
             hint = str(getattr(profile, "name", "") or "") if profile is not None else ""
+            # 试聊也按历史补全问句：客户第二句「是哪个区的」「随机就行」没带
+            # 日期票面，不补全票务会自己猜一档，沙盒显示的价和真实发出去的不一样
+            ask_message = engine.expand_question_from_history(request.history, message)
             asked = await ask_ticket(
-                message,
+                ask_message,
                 quote_hint=hint,
                 account_id=account_id,
                 template_id=request.template_id,
