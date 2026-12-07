@@ -45,11 +45,17 @@ GUARD_KEYS = (
     "invented_day",
     "banned_words",
 )
+# 话术变体骨架：报价 / 没票 / 需要澄清 三类，每类多套开头，同会话轮换
+VARIANT_KEYS = ("quote", "none", "ask")
 
 MAX_TEMPLATE_LEN = 2000
 MAX_NOTE_LEN = 200
 MAX_WORDS = 100
 MAX_WORD_LEN = 20
+MAX_VARIANT_LEN = 40
+MAX_VARIANTS = 8
+# 「不带前缀」的写法：页面里老板可以写「无」，接口直接传这些也算空串
+NO_PREFIX_TOKENS = ("无", "（无）", "-", "(无)")
 
 
 def default_seat_rules() -> dict:
@@ -132,6 +138,13 @@ def default_seat_rules() -> dict:
             "invented_day": True,
             "banned_words": True,
         },
+        # 同会话轮换的开头骨架：空串表示不带前缀（直接说正文）。
+        # 只换开头，价格/日期/票面/区域/随机说明全部原样保留。
+        "variants": {
+            "quote": ["有的，", "这个有货，", ""],
+            "none": ["这个暂时没有，", "这边暂时没看到，", "说实话，这个暂时没有，"],
+            "ask": ["这样，", "跟你说下，", ""],
+        },
     }
 
 
@@ -198,6 +211,36 @@ def _as_guards(value: Any) -> dict:
     return {key: _as_bool(raw.get(key), fallback[key]) for key in GUARD_KEYS}
 
 
+def _as_variants(value: Any) -> dict:
+    """话术变体骨架：允许空串（代表不带前缀），按套数上限截断，全空回落默认。
+
+    与 _as_words 的区别：这里空串是有意义的一项，不能当垃圾过滤掉。
+    """
+    fallback = default_seat_rules()["variants"]
+    raw = value if isinstance(value, dict) else {}
+    out: dict = {}
+    for key in VARIANT_KEYS:
+        items = raw.get(key)
+        if isinstance(items, str):
+            items = items.split("\n")
+        if not isinstance(items, (list, tuple)):
+            out[key] = list(fallback[key])
+            continue
+        cleaned: list[str] = []
+        for item in items:
+            if isinstance(item, (dict, list, tuple, set, bytes)):
+                continue
+            text = str(item if item is not None else "").strip()[:MAX_VARIANT_LEN]
+            if text in NO_PREFIX_TOKENS:
+                text = ""
+            if text not in cleaned:
+                cleaned.append(text)
+            if len(cleaned) >= MAX_VARIANTS:
+                break
+        out[key] = cleaned or list(fallback[key])
+    return out
+
+
 def _as_sources(value: Any) -> dict:
     fallback = default_seat_rules()["sources"]
     raw = value if isinstance(value, dict) else {}
@@ -259,6 +302,7 @@ def normalize_seat_rules(raw: Any) -> dict:
         "position_words": _as_words(data.get("position_words"), defaults["position_words"]),
         "templates": _as_templates(data.get("templates")),
         "guards": _as_guards(data.get("guards")),
+        "variants": _as_variants(data.get("variants")),
     }
 
 

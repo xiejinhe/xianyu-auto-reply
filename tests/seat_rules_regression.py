@@ -177,6 +177,18 @@ def main():
     check("RULES-4 闸门开关齐全", len(rules.get("guards") or {}) >= 5, sorted((rules.get("guards") or {}).keys()))
     check("RULES-5 话术模板齐全", len(rules.get("templates") or {}) >= 5, sorted((rules.get("templates") or {}).keys()))
 
+    # RULES-7：话术开头轮换必须下发（老板在页面能改，不写死在代码里）
+    variants = rules.get("variants") or {}
+    ok_variants = all(
+        isinstance(variants.get(k), list) and len(variants.get(k)) >= 1
+        for k in ("quote", "none", "ask")
+    )
+    check(
+        "RULES-7 话术开头变体齐全",
+        ok_variants,
+        json.dumps(variants, ensure_ascii=False)[:160],
+    )
+
     # 7. 配置未登录不可读（本仓统一用 body.code 表示业务码，HTTP 仍 200）
     status, body = get(XIANYU + "/api/v1/seat-rules")
     code = (body or {}).get("code")

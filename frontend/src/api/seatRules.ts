@@ -26,6 +26,8 @@ export type GuardKey =
   | 'image_price'
   | 'invented_day'
   | 'banned_words'
+/** 话术开头骨架：报价 / 没票 / 需要澄清 三类，同会话轮换 */
+export type VariantKey = 'quote' | 'none' | 'ask'
 
 export interface SourceRule {
   report_area: ReportArea
@@ -42,6 +44,8 @@ export interface SeatRules {
   position_words: string[]
   templates: Record<TemplateKey, string>
   guards: Record<GuardKey, boolean>
+  /** 开头骨架：每类多套，同会话轮换；空串代表不带前缀 */
+  variants: Record<VariantKey, string[]>
   /** 后端会带 version，页面不改它，只负责原样回传 */
   version?: number
 }
@@ -64,6 +68,7 @@ export const GUARD_KEYS: GuardKey[] = [
   'invented_day',
   'banned_words',
 ]
+export const VARIANT_KEYS: VariantKey[] = ['quote', 'none', 'ask']
 
 const SEAT_RULES_PREFIX = '/api/v1/seat-rules'
 
@@ -95,6 +100,11 @@ export function createDefaultSeatRules(): SeatRules {
       image_price: true,
       invented_day: true,
       banned_words: true,
+    },
+    variants: {
+      quote: ['有的，', '这个有货，', ''],
+      none: ['这个暂时没有，', '这边暂时没看到，', '说实话，这个暂时没有，'],
+      ask: ['这样，', '跟你说下，', ''],
     },
   }
 }
@@ -139,6 +149,24 @@ const asText = (value: unknown, fallback: string): string => {
   return text ? text : fallback
 }
 
+/**
+ * 开头骨架：允许空串（代表不带前缀），所以不能复用 normalizeWords。
+ * 字符串按行拆，逐行 trim，去重，最多 8 套；全空回落默认。
+ */
+export function normalizeVariants(value: unknown, fallback: string[]): string[] {
+  let source: unknown = value
+  if (typeof source === 'string') source = source.split('\n')
+  if (!Array.isArray(source)) return [...fallback]
+  const result: string[] = []
+  for (const item of source) {
+    if (typeof item !== 'string' && typeof item !== 'number') continue
+    const text = String(item).trim().slice(0, 40)
+    if (!result.includes(text)) result.push(text)
+    if (result.length >= 8) break
+  }
+  return result.length ? result : [...fallback]
+}
+
 /** 任何输入都返回完整规则结构：缺字段补默认、非法值回落，不会出现 undefined */
 export function normalizeSeatRules(raw: unknown): SeatRules {
   const defaults = createDefaultSeatRules()
@@ -172,6 +200,12 @@ export function normalizeSeatRules(raw: unknown): SeatRules {
 
   const versionNumber = Number(raw.version)
 
+  const rawVariants = isRecord(raw.variants) ? raw.variants : {}
+  const variants = {} as Record<VariantKey, string[]>
+  for (const key of VARIANT_KEYS) {
+    variants[key] = normalizeVariants(rawVariants[key], defaults.variants[key])
+  }
+
   return {
     version: Number.isFinite(versionNumber) && versionNumber >= 1 ? Math.floor(versionNumber) : defaults.version,
     enabled: asBool(raw.enabled, defaults.enabled),
@@ -180,6 +214,7 @@ export function normalizeSeatRules(raw: unknown): SeatRules {
     position_words: normalizeWords(raw.position_words, defaults.position_words),
     templates,
     guards,
+    variants,
   }
 }
 

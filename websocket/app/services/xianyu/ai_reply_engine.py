@@ -1394,8 +1394,8 @@ class AIReplyEngine:
             return "ask"
         return "ask"
 
-    def _next_variant_index(self, session_key: Any, kind: str) -> int:
-        """同一会话同一类话术按 0/1/2 轮换，保证连续两轮开头不同。"""
+    def _next_variant_index(self, session_key: Any, kind: str, total: int = 3) -> int:
+        """同一会话同一类话术按 0/1/2… 轮换，保证连续两轮开头不同。"""
         now = time.time()
         expired = [
             k for k, v in self._variant_state.items()
@@ -1405,9 +1405,34 @@ class AIReplyEngine:
             self._variant_state.pop(k, None)
         key = (session_key, kind)
         record = self._variant_state.get(key) or {"i": 2, "ts": now}
-        idx = (int(record.get("i", 2)) + 1) % 3
+        size = max(1, int(total or 1))
+        idx = (int(record.get("i", 2)) + 1) % size
         self._variant_state[key] = {"i": idx, "ts": now}
         return idx
+
+    def _variant_frames(self, kind: str) -> tuple:
+        """开头骨架读配置（老板可在「位置与话术规则」页改），读不到用内置。
+
+        配置里的每一项就是一句话的开头，空串表示不带前缀直接说正文。
+        """
+        try:
+            cfg = self._current_seat_rules() or {}
+            items = (cfg.get("variants") or {}).get(kind)
+            if isinstance(items, list) and items:
+                frames = tuple((str(item or ""), "") for item in items)
+                if any(head for head, _ in frames):
+                    return frames
+        except Exception:
+            pass
+        return self.VARIANT_FRAMES.get(kind) or ()
+
+    def _variant_leads(self, kind: str) -> tuple:
+        """剥旧开头用：合理的长前缀先剥，避免「有的，这个有货，…」叠词。"""
+        leads = list(self.VARIANT_STRIP_LEADS.get(kind, ()))
+        for head, _ in self._variant_frames(kind):
+            if head and head not in leads:
+                leads.append(head)
+        return tuple(sorted(leads, key=len, reverse=True))
 
     def apply_reply_variant(self, text: str, ticket_quote: Any, session_key: Any = None) -> str:
         """模板/回退话术的措辞轮换：只换开头骨架，事实一字不动。
@@ -1430,16 +1455,16 @@ class AIReplyEngine:
             if source and self._normalize_text(body) != self._normalize_text(source):
                 return text
             core = body
-            for lead in self.VARIANT_STRIP_LEADS.get(kind, ()):
+            for lead in self._variant_leads(kind):
                 if core.startswith(lead):
                     core = core[len(lead):].strip()
                     break
             if not core:
                 return text
-            frames = self.VARIANT_FRAMES.get(kind) or ()
+            frames = self._variant_frames(kind)
             if not frames:
                 return text
-            head, tail = frames[self._next_variant_index(session_key, kind)]
+            head, tail = frames[self._next_variant_index(session_key, kind, len(frames))]
             return f"{head}{core}{tail}".strip() or body
         except Exception as exc:
             logger.warning(f"话术变体轮换失败，按原句发送：{exc}")

@@ -27,12 +27,14 @@ import {
   REPORT_AREA_VALUES,
   SOURCE_KEYS,
   TEMPLATE_KEYS,
+  VARIANT_KEYS,
   type GuardKey,
   type ReportArea,
   type SeatRules,
   type SourceKey,
   type SourceRule,
   type TemplateKey,
+  type VariantKey,
 } from '@/api/seatRules'
 import { ConfirmModal } from '@/components/common/ConfirmModal'
 import { useAuthStore } from '@/store/authStore'
@@ -132,6 +134,56 @@ const PLACEHOLDERS: Array<{ token: string; label: string }> = [
   { token: '{area}', label: '区域' },
   { token: '{area_note}', label: '区域说明' },
 ]
+
+/**
+ * 话术开头轮换的元信息。
+ *
+ * 之前 AI 被闸门拦下回退成票务原话时，每条都是「有的，…」，客户看着像机器人。
+ * 这里每类配多套开头，同一会话自动轮换；「无」代表不带前缀直接说正文。
+ */
+const VARIANT_META: Record<VariantKey, { label: string; hint: string; sample: string }> = {
+  quote: {
+    label: '报价成功',
+    hint: '有票有价时用。价格、票面、日期由系统填，这里只管开头怎么说。',
+    sample: '有的，980票面1400一张，位置随机。',
+  },
+  none: {
+    label: '没有票',
+    hint: '这一档确实没票时用。别说得太硬，也别承诺「一定帮你弄到」。',
+    sample: '这个暂时没有，21号980的没看到。',
+  },
+  ask: {
+    label: '需要澄清',
+    hint: '客户没说日期 / 票面，或者问位置时用。',
+    sample: '这样，您大概想要什么区域？',
+  },
+}
+
+/** 一次把三类变体都转成文本框内容 */
+const variantsToDraft = (variants: Record<VariantKey, string[]>): Record<VariantKey, string> =>
+  VARIANT_KEYS.reduce((acc, key) => {
+    acc[key] = variantsToText(variants[key] || [])
+    return acc
+  }, {} as Record<VariantKey, string>)
+
+const NO_PREFIX_TOKENS = ['无', '（无）', '-', '(无)']
+
+/** 配置里的 string[] → 文本框内容：空串写成「无」，老板一眼能看懂 */
+const variantsToText = (list: string[]): string =>
+  (list || []).map((item) => (item ? item : '无')).join('\n')
+
+/** 文本框内容 → string[]：一行一套，行首尾空白去掉，尾部空行不算 */
+const textToVariants = (text: string): string[] => {
+  const lines = String(text || '').split('\n').map((line) => line.trim())
+  while (lines.length && !lines[lines.length - 1]) lines.pop()
+  const result: string[] = []
+  for (const line of lines) {
+    const value = NO_PREFIX_TOKENS.includes(line) ? '' : line.slice(0, 40)
+    if (!result.includes(value)) result.push(value)
+    if (result.length >= 8) break
+  }
+  return result
+}
 
 /** 404 时后端可能还没重启加载新路由，给一句能看懂的话 */
 const friendlyError = (reason: unknown, fallback: string): string => {
@@ -289,15 +341,29 @@ export function SeatRulesPage() {
 
   const [rules, setRules] = useState<SeatRules>(() => createDefaultSeatRules())
   const [savedRules, setSavedRules] = useState<SeatRules>(() => createDefaultSeatRules())
+  /** 变体用文本框编辑：中途空行不该被立刻吃掉，所以单独存草稿 */
+  const [variantDraft, setVariantDraft] = useState<Record<VariantKey, string>>(() =>
+    variantsToDraft(createDefaultSeatRules().variants),
+  )
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [resetting, setResetting] = useState(false)
   const [confirmReset, setConfirmReset] = useState(false)
   const [fatal, setFatal] = useState('')
 
+  useEffect(() => {
+    setVariantDraft(variantsToDraft(savedRules.variants))
+  }, [savedRules])
+
   const dirty = useMemo(
-    () => JSON.stringify(rules) !== JSON.stringify(savedRules),
-    [rules, savedRules],
+    () =>
+      JSON.stringify(rules) !== JSON.stringify(savedRules) ||
+      VARIANT_KEYS.some(
+        (key) =>
+          JSON.stringify(textToVariants(variantDraft[key] || '')) !==
+          JSON.stringify(savedRules.variants[key] || []),
+      ),
+    [rules, savedRules, variantDraft],
   )
 
   const notFound = fatal.includes('404') || fatal.includes('尚未生效')
@@ -349,6 +415,12 @@ export function SeatRulesPage() {
         return `话术模板「${TEMPLATE_META[key].label}」不能为空`
       }
     }
+    for (const key of VARIANT_KEYS) {
+      const items = candidate.variants[key]
+      if (!items || !items.length) {
+        return `「${VARIANT_META[key].label}」的开头至少留一套（要直接说正文就写「无」）`
+      }
+    }
     return ''
   }
 
@@ -366,6 +438,11 @@ export function SeatRulesPage() {
         acc[key] = rules.templates[key].trim()
         return acc
       }, {} as Record<TemplateKey, string>),
+      variants: VARIANT_KEYS.reduce((acc, key) => {
+        const parsed = textToVariants(variantDraft[key] || '')
+        acc[key] = parsed.length ? parsed : [...rules.variants[key]]
+        return acc
+      }, {} as Record<VariantKey, string[]>),
     }
 
     const problem = validate(payload)
@@ -618,6 +695,52 @@ export function SeatRulesPage() {
               <p className="text-[11px] leading-relaxed text-blue-700 dark:text-blue-300">
                 {'{face}'} 票面、{'{price}'} 价格、{'{area}'} 区域、{'{area_note}'} 区域说明 —— 发送前由系统替换成真实值；
                 没配到的档位会回退内置话术，不会没话说。
+              </p>
+            </div>
+          </SectionCard>
+
+          <SectionCard
+            title="话术开头轮换"
+            desc="一行一套开头，同一客户按顺序换着说，不再每条都是「有的，…」。写「无」= 不带前缀直接说正文。"
+          >
+            <div className="grid gap-4 lg:grid-cols-3">
+              {VARIANT_KEYS.map((key) => {
+                const meta = VARIANT_META[key]
+                const changed =
+                  JSON.stringify(textToVariants(variantDraft[key] || '')) !==
+                  JSON.stringify(savedRules.variants[key] || [])
+                return (
+                  <div key={key}>
+                    <div className="flex items-center gap-2 mb-1">
+                      <label className="input-label mb-0">{meta.label}</label>
+                      {changed && (
+                        <span className="text-[11px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-600 dark:bg-amber-900/30 dark:text-amber-300">
+                          未保存
+                        </span>
+                      )}
+                    </div>
+                    <textarea
+                      value={variantDraft[key] || ''}
+                      onChange={(e) =>
+                        setVariantDraft((prev) => ({ ...prev, [key]: e.target.value }))
+                      }
+                      disabled={!isAdmin}
+                      className="input-ios h-28 resize-none text-sm leading-relaxed"
+                      placeholder={'有的，\n这个有货，\n无'}
+                    />
+                    <p className="text-[11px] text-slate-400 mt-1">{meta.hint}</p>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      例：{meta.sample}
+                    </p>
+                  </div>
+                )
+              })}
+            </div>
+            <div className="mt-3 flex items-start gap-2 rounded-lg bg-blue-50 dark:bg-blue-500/10 border border-blue-100 dark:border-blue-500/20 px-3 py-2">
+              <Info className="w-3.5 h-3.5 mt-0.5 shrink-0 text-blue-500" />
+              <p className="text-[11px] leading-relaxed text-blue-700 dark:text-blue-300">
+                只换开头这一小段，价格、票面、日期、区域、位置说明一律原样保留，闸门照旧校验 ——
+                换句话说，改这里不会改价，也不会让 AI 乱承诺位置。
               </p>
             </div>
           </SectionCard>
