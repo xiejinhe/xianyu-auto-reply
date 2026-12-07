@@ -25,6 +25,8 @@ from . import (
     item_profiles,
     quote_events,
     quote_templates,
+    funnel,
+    policy_kb,
     ai_playbook,
     ai_global,
     pending_confirm,
@@ -237,6 +239,12 @@ api_router.include_router(pending_confirm.router, tags=["发前人工确认"])  
 
 # 报价事件审计（/api/v1/quote-events）
 api_router.include_router(quote_events.router, tags=["报价事件"])
+
+# 政策条款知识库（/api/v1/policy-kb）：价格不走语义检索，只答条款类问题
+api_router.include_router(policy_kb.router, tags=["政策知识库"])
+
+# 数据漏斗（/api/v1/funnel）：基于 xy_quote_events 的询价→报出→下单统计
+api_router.include_router(funnel.router, tags=["数据漏斗"])
 
 
 __all__ = ["api_router"]

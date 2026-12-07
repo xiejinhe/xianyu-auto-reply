@@ -2997,7 +2997,16 @@ class AutoReplyService:
                 return None
             if ai_chat_mode != "full":
                 from app.services.xianyu.reply_policy import is_price_inquiry, is_buy_intent
-                if not (is_price_inquiry(send_message) or is_buy_intent(send_message)):
+                # 「那21号呢」这种接上一轮问价的短追问，本身没有问价词，
+                # 但上一轮有槽位时也算有效问价，否则 AI 根本接不住多轮问价。
+                _slot_followup = ai_engine.is_slot_followup(
+                    self.cookie_id, chat_id, send_user_id, send_message
+                )
+                if not (
+                    is_price_inquiry(send_message)
+                    or is_buy_intent(send_message)
+                    or _slot_followup
+                ):
                     logger.info(
                         f"【{self.cookie_id}】AI 介入档位={ai_chat_mode}，非问价消息不接: {send_message[:24]}"
                     )
@@ -3125,11 +3134,18 @@ class AutoReplyService:
                     else:
                         from app.services.xianyu.ticket_price_bridge import ask_ticket
                         hint = str(item_info.get("title") or "")
+                        # 多轮槽位补全：客户追问「那21号呢」时，把上一轮说过的
+                        # 票面/区域/日期补进问句再查价（价格仍只由票务返回）。
+                        ask_question, _turn_slots = ai_engine.expand_ticket_question(
+                            self.cookie_id, chat_id, send_user_id, send_message
+                        )
                         ticket_quote = await ask_ticket(
-                            send_message, quote_hint=hint, account_id=self.cookie_id
+                            ask_question, quote_hint=hint, account_id=self.cookie_id
                         )
                         if ticket_quote:
                             ticket_quote["_from"] = "ai_prefetch"
+                            if ask_question != send_message:
+                                ticket_quote["_slot_query"] = ask_question
                             logger.info(
                                 f"【{self.cookie_id}】AI 现查票务报价: level={ticket_quote.get('level')}, "
                                 f"reply={str(ticket_quote.get('reply'))[:60]}"
@@ -3144,6 +3160,7 @@ class AutoReplyService:
                             "level": ticket_quote.get("level"),
                             "reply": ticket_quote.get("reply"),
                             "no_source": bool(ticket_quote.get("_no_source")),
+                            "slot_query": ticket_quote.get("_slot_query") or "",
                         }
             except Exception as e:
                 logger.warning(f"【{self.cookie_id}】AI 取票务报价失败（AI 将禁止报价）: {e}")

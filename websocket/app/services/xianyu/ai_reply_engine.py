@@ -76,6 +76,11 @@ class AIReplyEngine:
         self._chat_locks_lock = asyncio.Lock()
         self._chat_locks_max_size = 10000  # 最大锁数量
         self._chat_locks_expire_time = 7200  # 锁过期时间（2小时）
+        # 会话槽位缓存：客户连着问价时，把上一轮说过的日期/票面/区域/张数记住。
+        # 仅存进程内存（不写库、不用 Redis），30 分钟没说话就当忘了。
+        self._slot_cache: Dict[tuple, Dict[str, Any]] = {}
+        # 话术变体轮换游标：同一会话同一类回复，连续两轮换一套开头骨架
+        self._variant_state: Dict[tuple, Dict[str, Any]] = {}
         logger.info("AI回复引擎初始化完成")
     
     @classmethod
@@ -128,7 +133,8 @@ class AIReplyEngine:
 {closing}
 8. 不要复述客户原话，不要客套开场，不要分点列条。
 9. 回答必须接住客户当前这个问题：问清单就答清单，问哪天有就先问/答日期，问价才报价；信息不够时只追问缺的那一项。没有确定报价的回合，绝不催拍、绝不说“一张也行”“直接拍就好”。
-10. 不许编库存和稀缺性：报价里没写就别说“就这一张/仅剩一张/最后一张”，也不能编客户没说的身份、关系、保证。"""
+10. 不许编库存和稀缺性：报价里没写就别说“就这一张/仅剩一张/最后一张”，也不能编客户没说的身份、关系、保证。
+11. 同一个客户连续两轮不要用相同的开头（换个起手词、换个句序都行），但价格、日期、票面、区域必须和【本次报价】一字不差。"""
 
     # 报价后是否引导下单，由 AI 介入档位决定（避免"只报价"档被硬规则逼着推销）
     CLOSING_GUIDE = "7. 报完价顺势引导下单：让客户在闲鱼直接拍下，或问\"要几张\"；禁止索要任何站外联系方式。"
@@ -215,6 +221,7 @@ class AIReplyEngine:
         global_rules: str = "",
         account_notes: str = "",
         item_knowledge: str = "",
+        session_slots: Optional[Dict[str, Any]] = None,
     ) -> str:
         """拼系统提示。
 
@@ -257,7 +264,12 @@ class AIReplyEngine:
             _kb = ticket_quote.get("knowledge")
             if isinstance(_kb, dict):
                 _kb_faces = _kb.get("faces") or []
-        slots = self.extract_slots(question, _kb_faces)
+        slots = (
+            session_slots
+            if isinstance(session_slots, dict)
+            else self.extract_slots(question, _kb_faces)
+        )
+        inherited = slots.get("inherited") or {}
         slot_bits = []
         if slots["days"]:
             slot_bits.append("日期：" + "、".join(f"{d}号" for d in slots["days"]))
@@ -266,11 +278,26 @@ class AIReplyEngine:
         if slots["qty"]:
             slot_bits.append(f"数量：{slots['qty']}张")
         if slots["area"]:
-            slot_bits.append("区域：" + slots["area"])
-        if slot_bits or intent != "default":
+            slot_bits.append("区域：" + str(slots["area"]))
+        # 上一轮说过、这一轮没再提的槽位：只用于听懂「他指的是哪档票」，不许写进回复
+        carried: List[str] = []
+        if inherited.get("days") and slots["days"]:
+            carried.append("日期 " + "、".join(f"{d}号" for d in slots["days"]))
+        if inherited.get("faces") and slots["faces"]:
+            carried.append("票面 " + "、".join(str(f) for f in slots["faces"]))
+        if inherited.get("qty") and slots["qty"]:
+            carried.append(f"数量 {slots['qty']}张")
+        if inherited.get("area") and slots["area"]:
+            carried.append("区域 " + str(slots["area"]))
+        if slot_bits or carried or intent != "default":
             block = "【本轮意图与槽位（只用来理解客户，不是价格）】\n意图：" + intent
             if slot_bits:
                 block += "\n" + "\n".join(slot_bits)
+            if carried:
+                block += (
+                    "\n他上一轮说过、这一轮没再提：" + "；".join(carried)
+                    + "\n这几项只用来听懂他问的是哪一档，本轮不能当已确认事实写进回复。"
+                )
             block += "\n客户没说的日期/票面不要自己补。"
             parts.append(block)
         hint = self.INTENT_HINTS.get(intent)
@@ -455,9 +482,38 @@ class AIReplyEngine:
             fallback = str(ticket_quote.get("reply") or ticket_quote.get("answer") or "").strip()
             if fallback:
                 return fallback, False, f"price_mismatch:{bad[0]}"
+
+        # 位置承诺闸（放在价格校验之后，价格问题优先）：
+        # 报价里没有自有库存排位时，AI 不许许「3排 / 5号座 / 固定座位」这类具体位置，
+        # 只能报区域；被拦时优先用去掉排位的安全话术，其次是票务原文。
+        seat_allowed, seat_reason, seat_rewritten = self._guard_seat_promise(text, ticket_quote)
+        if not seat_allowed:
+            fallback = str(
+                ticket_quote.get("reply") or ticket_quote.get("answer") or ""
+            ).strip()
+            return (
+                seat_rewritten or fallback or "这个我帮你确认下，稍等我回你"
+            ), False, seat_reason
+
         return text, True, ""
 
-    
+    def _guard_seat_promise(self, text: str, ticket_quote: Dict[str, Any]) -> tuple[bool, str, str]:
+        """位置承诺闸的薄封装：判定逻辑在 common.services.seat_policy（纯函数，可单测）。
+
+        延迟 import：老单测用 stub 顶掉 common.services 包时仍能加载本模块，
+        闸门自身异常一律放行，绝不把回复卡死。
+        """
+        try:
+            from common.services.seat_policy import check_seat_promise
+        except ImportError as exc:  # 例如被 stub 掉的测试环境
+            logger.warning(f"座位承诺闸模块不可用，按放行处理：{exc}")
+            return True, "", text
+        try:
+            return check_seat_promise(text, ticket_quote)
+        except Exception as exc:
+            logger.warning(f"座位承诺闸异常，按放行处理：{exc}")
+            return True, "", text
+
     def _normalize_text(self, value: Any) -> str:
         if value is None:
             return ""
@@ -712,6 +768,319 @@ class AIReplyEngine:
                 slots["area"] = area
                 break
         return slots
+
+    # ==================== 多轮槽位继承（会话级，进程内） ====================
+    # 客户连着问价：「20号980多少钱」→「那21号呢」，第二句里没有票面。
+    # 上一轮的 980 只在内存里记 30 分钟，用来补全问句再查价，绝不参与算价。
+    SLOT_CACHE_TTL = 1800  # 30 分钟
+    _SLOT_CACHE_MAX = 5000
+    # 这些词说明客户换话题（取票/发货/付款…），不要硬把旧日期票面塞进报价
+    SLOT_TOPIC_SWITCH_WORDS = (
+        "取票", "发货", "物流", "快递", "退款", "退货", "地址", "发票", "订单",
+        "付款", "支付", "验票", "入场", "电子票", "座位号", "怎么用", "说明书",
+        "身份证",
+    )
+
+    @staticmethod
+    def _conversation_key(cookie_id: str = "", chat_id: str = "", user_id: str = ""):
+        """会话键：(账号, 会话/买家)。调用链里已有的标识，不新增参数名。"""
+        conv = str(chat_id or user_id or "").strip()
+        return (str(cookie_id or "").strip(), conv)
+
+    def _prune_slot_cache(self, now: Optional[float] = None) -> None:
+        """清掉过期的会话槽位，防止长期运行内存涨。"""
+        now = time.time() if now is None else now
+        expired = [
+            k for k, v in self._slot_cache.items()
+            if now - float((v or {}).get("ts") or 0) > self.SLOT_CACHE_TTL
+        ]
+        for k in expired:
+            self._slot_cache.pop(k, None)
+        overflow = len(self._slot_cache) - self._SLOT_CACHE_MAX
+        if overflow > 0:
+            oldest = sorted(
+                self._slot_cache.items(), key=lambda kv: float((kv[1] or {}).get("ts") or 0)
+            )[:overflow]
+            for k, _ in oldest:
+                self._slot_cache.pop(k, None)
+
+    def _inherit_allowed(self, message: str, intent: str, slots: Dict[str, Any]) -> bool:
+        """上一轮的槽位能不能带进这一轮：明文换话题/砍价/技术问题一律不带。"""
+        text = str(message or "")
+        if intent in ("bargain", "tech"):
+            return False
+        if any(w in text for w in self.SLOT_TOPIC_SWITCH_WORDS):
+            return False
+        if intent in ("price", "availability", "catalog"):
+            return True
+        if slots.get("days") or slots.get("faces") or slots.get("qty") or slots.get("area"):
+            return True
+        # 「那21号呢」「还有呢」这类短追问：本身没槽位，但明显在接上一轮
+        return bool(
+            re.match(r"^(?:那|这|还有|别的|其他|其它)", text)
+            or ("呢" in text and len(text) <= 12)
+        )
+
+    @staticmethod
+    def _merge_slots_with_entry(
+        current: Dict[str, Any], entry: Dict[str, Any], allowed: bool
+    ) -> Dict[str, Any]:
+        """本轮槽位 + 上一轮槽位：新值覆盖旧值，缺失的继承并标记 inherited。"""
+        result: Dict[str, Any] = {
+            "days": list(current["days"]),
+            "faces": list(current["faces"]),
+            "qty": current["qty"],
+            "area": current["area"],
+            "inherited": {},
+        }
+        if not allowed:
+            return result
+        for field in ("days", "faces", "qty", "area"):
+            if result.get(field):
+                continue
+            if entry.get(field):
+                result[field] = (
+                    list(entry[field]) if field in ("days", "faces") else entry[field]
+                )
+                result["inherited"][field] = True
+        return result
+
+    def resolve_session_slots(
+        self,
+        message: str,
+        *,
+        cookie_id: str = "",
+        chat_id: str = "",
+        user_id: str = "",
+        intent: Optional[str] = None,
+        known_faces: Any = None,
+        use_cache: bool = True,
+    ) -> Dict[str, Any]:
+        """本轮槽位 + 会话继承。
+
+        规则：新值覆盖旧值；本轮缺失的从缓存继承。返回里的 ``inherited``
+        标明哪些槽位是上一轮带过来的（只能补全问句，不能当已确认事实）。
+        """
+        if intent is None:
+            intent = self.detect_intent(message, cookie_id)
+        current = self.extract_slots(message, known_faces)
+        if not use_cache:
+            return self._merge_slots_with_entry(current, {}, False)
+
+        key = self._conversation_key(cookie_id, chat_id, user_id)
+        now = time.time()
+        self._prune_slot_cache(now)
+        entry = self._slot_cache.get(key)
+        if not entry or now - float(entry.get("ts") or 0) > self.SLOT_CACHE_TTL:
+            entry = {"ts": now, "days": [], "faces": [], "qty": None, "area": ""}
+
+        allowed = self._inherit_allowed(message, intent, current)
+        result = self._merge_slots_with_entry(current, entry, allowed)
+
+        # 写回缓存：新值覆盖旧值，本轮没提的继续留着
+        self._slot_cache[key] = {
+            "ts": now,
+            "days": list(result["days"]) or list(entry.get("days") or []),
+            "faces": list(result["faces"]) or list(entry.get("faces") or []),
+            "qty": result["qty"] if result["qty"] else entry.get("qty"),
+            "area": result["area"] or entry.get("area") or "",
+        }
+        return result
+
+    def resolve_slots_from_history(
+        self,
+        history: Any,
+        message: str,
+        *,
+        intent: Optional[str] = None,
+        known_faces: Any = None,
+    ) -> Dict[str, Any]:
+        """沙盒试聊用：从请求里带的 history 还原上一轮槽位，不读也不写进程缓存。
+
+        试聊是同一个账号连着跑很多句，用进程缓存会串题；按 history 走既能复现
+        「20号980多少钱」→「那21号呢」的继承，又不会污染别的用例。
+        """
+        entry: Dict[str, Any] = {"days": [], "faces": [], "qty": None, "area": ""}
+        for item in (history or []):
+            if not isinstance(item, dict) or str(item.get("role") or "") != "user":
+                continue
+            got = self.extract_slots(str(item.get("content") or ""), known_faces)
+            if got["days"]:
+                entry["days"] = list(got["days"])
+            if got["faces"]:
+                entry["faces"] = list(got["faces"])
+            if got["qty"]:
+                entry["qty"] = got["qty"]
+            if got["area"]:
+                entry["area"] = got["area"]
+        if intent is None:
+            intent = self.detect_intent(message, "")
+        current = self.extract_slots(message, known_faces)
+        return self._merge_slots_with_entry(
+            current, entry, self._inherit_allowed(message, intent, current)
+        )
+
+    @staticmethod
+    def _slots_to_query(message: str, slots: Dict[str, Any]) -> str:
+        """把继承来的槽位补进问句再查价；只补客户这轮没说的。"""
+        text = str(message or "").strip()
+        if not text or not isinstance(slots, dict):
+            return text
+        inherited = slots.get("inherited") or {}
+        parts: List[str] = [text]
+        if inherited.get("days") and slots.get("days"):
+            parts.append(" ".join(f"{d}号" for d in slots["days"]))
+        if inherited.get("faces") and slots.get("faces"):
+            parts.append(" ".join(str(f) for f in slots["faces"]))
+        if inherited.get("area") and slots.get("area"):
+            parts.append(str(slots["area"]))
+        if inherited.get("qty") and slots.get("qty"):
+            parts.append(f"{slots['qty']}张")
+        return " ".join(p for p in parts if p).strip()
+
+    def expand_ticket_question(
+        self,
+        cookie_id: str = "",
+        chat_id: str = "",
+        user_id: str = "",
+        message: str = "",
+        intent: Optional[str] = None,
+        known_faces: Any = None,
+    ) -> tuple[str, Dict[str, Any]]:
+        """问价前补全问句（只补槽位，不改事实）；失败就按原句查。"""
+        try:
+            slots = self.resolve_session_slots(
+                message,
+                cookie_id=cookie_id,
+                chat_id=chat_id,
+                user_id=user_id,
+                intent=intent,
+                known_faces=known_faces,
+            )
+            query = self._slots_to_query(message, slots)
+            if query != str(message or "").strip():
+                logger.info(f"【{cookie_id}】多轮槽位补全问句：{message} -> {query}")
+            return query, slots
+        except Exception as exc:
+            logger.warning(f"【{cookie_id}】多轮槽位补全失败，按原句查价：{exc}")
+            return str(message or "").strip(), {}
+
+    def is_slot_followup(
+        self,
+        cookie_id: str = "",
+        chat_id: str = "",
+        user_id: str = "",
+        message: str = "",
+    ) -> bool:
+        """「那21号呢」这类接上一轮的短追问：上一轮有槽位时才值得让 AI 接。"""
+        try:
+            text = str(message or "").strip()
+            if not text:
+                return False
+            intent = self.detect_intent(text, cookie_id)
+            if intent in ("bargain", "tech"):
+                return False
+            if any(w in text for w in self.SLOT_TOPIC_SWITCH_WORDS):
+                return False
+            key = self._conversation_key(cookie_id, chat_id, user_id)
+            entry = self._slot_cache.get(key)
+            if not entry or time.time() - float(entry.get("ts") or 0) > self.SLOT_CACHE_TTL:
+                return False
+            slots = self.extract_slots(text)
+            if slots["days"] or slots["faces"] or slots["qty"] or slots["area"]:
+                return True
+            return bool(re.search(r"那|这|呢|还有|多少|几|什么价|有吗", text))
+        except Exception as exc:
+            logger.debug(f"【{cookie_id}】槽位追问判断失败，按非追问处理：{exc}")
+            return False
+
+    # ==================== 话术变体（不重复开头） ====================
+    # 只换起手骨架：价格/日期/票面/区域/随机位置说明全部原样保留。
+    VARIANT_FRAMES = {
+        "quote": (("有的，", ""), ("这个有货，", ""), ("", "")),
+        "none": (
+            ("这个暂时没有，", ""),
+            ("这边暂时没看到，", ""),
+            ("说实话，这个暂时没有，", ""),
+        ),
+        "ask": (("这样，", ""), ("跟你说下，", ""), ("", "")),
+    }
+    VARIANT_STRIP_LEADS = {
+        "quote": ("有的，", "有的:", "有的", "有，", "在的，"),
+        "none": (
+            "这边暂时没看到对应的票，", "暂时没看到对应的票，",
+            "这边暂时没有，", "暂时没有，", "这个先没有，",
+        ),
+        "ask": ("嗯，", "好的，", "好，", "这样，", "先跟你确认下，", "先确认一下，"),
+    }
+
+    @staticmethod
+    def _reply_variant_kind(ticket_quote: Any) -> str:
+        """把本次报价归到三类话术：报价成功 / 没有票 / 需要澄清。"""
+        if not isinstance(ticket_quote, dict) or ticket_quote.get("_no_source"):
+            return ""
+        level = str(ticket_quote.get("level") or "")
+        money = ticket_quote.get("quote") if isinstance(ticket_quote.get("quote"), dict) else {}
+        confirmable = level == "yes" or (level == "list" and bool(ticket_quote.get("_daipai")))
+        if confirmable and (money.get("unit") is not None or money.get("total") is not None):
+            return "quote"
+        if level in ("no", "near"):
+            # near 只是「有相近位置」，不能替票务说「没有」，归到需要澄清类
+            return "none" if level == "no" else "ask"
+        if level in ("vague", "catalog", "maybe", "list", ""):
+            return "ask"
+        return "ask"
+
+    def _next_variant_index(self, session_key: Any, kind: str) -> int:
+        """同一会话同一类话术按 0/1/2 轮换，保证连续两轮开头不同。"""
+        now = time.time()
+        expired = [
+            k for k, v in self._variant_state.items()
+            if now - float((v or {}).get("ts") or 0) > self.SLOT_CACHE_TTL
+        ]
+        for k in expired:
+            self._variant_state.pop(k, None)
+        key = (session_key, kind)
+        record = self._variant_state.get(key) or {"i": 2, "ts": now}
+        idx = (int(record.get("i", 2)) + 1) % 3
+        self._variant_state[key] = {"i": idx, "ts": now}
+        return idx
+
+    def apply_reply_variant(self, text: str, ticket_quote: Any, session_key: Any = None) -> str:
+        """模板/回退话术的措辞轮换：只换开头骨架，事实一字不动。
+
+        模型自己组织的话术（和票务原文不一致）不掺和，原样返回。
+        """
+        try:
+            body = str(text or "").strip()
+            if not body or not session_key or "\n" in body:
+                return text
+            # 代拍话术有自己的确定性写法（帮抢服务费），不套票务三类骨架
+            if isinstance(ticket_quote, dict) and ticket_quote.get("_daipai"):
+                return text
+            kind = self._reply_variant_kind(ticket_quote)
+            if not kind:
+                return text
+            source = str(
+                ticket_quote.get("reply") or ticket_quote.get("answer") or ""
+            ).strip()
+            if source and self._normalize_text(body) != self._normalize_text(source):
+                return text
+            core = body
+            for lead in self.VARIANT_STRIP_LEADS.get(kind, ()):
+                if core.startswith(lead):
+                    core = core[len(lead):].strip()
+                    break
+            if not core:
+                return text
+            frames = self.VARIANT_FRAMES.get(kind) or ()
+            if not frames:
+                return text
+            head, tail = frames[self._next_variant_index(session_key, kind)]
+            return f"{head}{core}{tail}".strip() or body
+        except Exception as exc:
+            logger.warning(f"话术变体轮换失败，按原句发送：{exc}")
+            return text
 
     @staticmethod
     def match_faq(question: str, faq: Any) -> str:
@@ -1361,7 +1730,23 @@ class AIReplyEngine:
                         custom_prompts = {}
                 elif not isinstance(custom_prompts, dict):
                     custom_prompts = {}
-                
+
+                # 会话槽位：本轮槽位 + 上一轮继承（只在内存里，30 分钟）
+                _kb_faces: Any = []
+                if isinstance(ticket_quote, dict):
+                    _kb = ticket_quote.get("knowledge")
+                    if isinstance(_kb, dict):
+                        _kb_faces = _kb.get("faces") or []
+                session_key = self._conversation_key(cookie_id, chat_id, user_id)
+                session_slots = self.resolve_session_slots(
+                    message,
+                    cookie_id=cookie_id,
+                    chat_id=chat_id,
+                    user_id=user_id,
+                    intent=intent,
+                    known_faces=_kb_faces,
+                )
+
                 system_prompt = self.compose_system_prompt(
                     intent=intent,
                     custom_prompts=custom_prompts,
@@ -1373,6 +1758,7 @@ class AIReplyEngine:
                     global_rules=str(settings.get("global_rules") or ""),
                     account_notes=str(settings.get("ai_account_notes") or ""),
                     item_knowledge=item_knowledge,
+                    session_slots=session_slots,
                 )
                 
                 # 构建商品信息
@@ -1472,6 +1858,8 @@ class AIReplyEngine:
                         logger.warning(
                             f"【{cookie_id}】AI 回复触发价格守卫（{guard_reason}），已回退票务确定性报价"
                         )
+                    # 模板回退/照抄票务原文时轮换开头骨架，事实一字不动
+                    reply = self.apply_reply_variant(reply, ticket_quote, session_key)
 
                     # 二次检测：大模型返回后，若人工已介入暂停，则放弃本次回复
                     if (
@@ -1579,6 +1967,16 @@ class AIReplyEngine:
         elif not isinstance(custom_prompts, dict):
             custom_prompts = {}
 
+        # 试聊没有会话缓存：按 history 还原上一轮槽位，能复现「那21号呢」的继承
+        _kb_faces: Any = []
+        if isinstance(ticket_quote, dict):
+            _kb = ticket_quote.get("knowledge")
+            if isinstance(_kb, dict):
+                _kb_faces = _kb.get("faces") or []
+        session_slots = self.resolve_slots_from_history(
+            history, message, intent=intent, known_faces=_kb_faces
+        )
+
         system_prompt = self.compose_system_prompt(
             intent=intent,
             custom_prompts=custom_prompts,
@@ -1590,6 +1988,7 @@ class AIReplyEngine:
             global_rules=str(settings.get("global_rules") or ""),
             account_notes=str(settings.get("ai_account_notes") or ""),
             item_knowledge=item_knowledge,
+            session_slots=session_slots,
         )
 
         info = item_info or {}
@@ -1654,6 +2053,10 @@ class AIReplyEngine:
             raw, ticket_quote, settings.get("ai_playbook") or None,
             question=message,
             extra_forbidden=settings.get("global_banned_words"),
+        )
+        # 模板回退话术按会话轮换开头骨架（模型自己写的原样保留）
+        final = self.apply_reply_variant(
+            final, ticket_quote, self._conversation_key(cookie_id)
         )
         result.update({"ok": True, "reply": final, "guarded": not passed, "reason": reason})
         return result

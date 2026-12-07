@@ -94,3 +94,15 @@
 - **P1/P2 均未做**（价格公式共享、facts 落库、quote_id 事件表、统计口径、缓存 TTL、闸门日志；槽位状态机、话术变体、成交漏斗等）。写进规划文档第 6 节。
 - 两系统合并：A 契约统一 2-4 人天先做；B 单仓双服务 6-10 人天；C 真合并 45-80 人天暂缓。运行时只靠 `/api/ask` 与 `/api/templates` 两个接口耦合。
 - 部署：`TICKET_ADMIN_TOKEN` 未配时用 `ticket-local-dev-20261207`，前后端必须一起改。
+
+## P2 位置承诺规则与体验层（2026-12-07 19:40）
+- **位置三档（老板硬约束）**：自有票且库存写明位置 → 可承诺区域/排/座位号；同行群票 → 只报区域，排位「随机，以实际出票为准」；代拍 → 只报票面档，位置随机，区域也不承诺。原因：报了拿不到的位置＝丢单+差评。
+- 票务 `/api/ask` 新增 `seat{area,row_min,row_max,seat_no,fixed,source:owned|group|daipai|none,note}` 与 `seat_policy{can_promise_area,can_promise_row,can_promise_seat_no,note}`（只新增，不改旧字段）。`facts.js::seatFactsOf` 复用既有区域/排号正则。
+- 闲鱼闸门：`common/services/seat_policy.py::check_seat_promise()` 纯函数，在 `guard_ticket_reply` **价格校验之后**调用；拦「X排/X号座/固定座位/保证位置」，`can_promise_row=false` 时改写为「区域+随机」；老数据（无 seat_policy）只拦号座/固定座位。reason `seat_promise:*`。
+- P2-1 槽位继承：进程内缓存键 `(cookie_id, chat_id)`、TTL 1800s；换话题不继承；缺槽位只问缺的。
+- P2-2 话术变体：报价/无票/澄清各 3 套开头骨架，同会话轮换。
+- P2-3 漏斗 `GET /api/v1/funnel/stats`（基于 xy_quote_events，毛利仅按有成本价估算）；前端 `/funnel`。
+- 政策知识库（轻量 RAG，**不上向量库**）：`xy_system_settings.ai.policy_kb` + `match_policy()`（关键词×priority + 字符重叠）；默认 7 条；接口 `/api/v1/policy-kb`；前端 `/policy-kb`。价格永远走精确查库，绝不走检索。
+- 教学文档：`docs/新手入门-AI客服是怎么工作的.md`（7 步链路、豆包 5 步对照、RAG 三种类型、位置规则、自查方法）。
+- 回归：票务 27/27 + 契约 6/6；闲鱼 15/15×2 + 契约 6/6。改前 tag `rollback-20261207-before-p2`。
+- **未做**：LangExtract 低置信兜底、未成交原因打标、真实成交回写（order_no）、代拍真实群数据端到端。

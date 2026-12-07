@@ -83,6 +83,8 @@ const AutoReplyLogs = React.lazy(() => import('@/pages/autoReplyLogs/AutoReplyLo
 const TicketBridge = React.lazy(() => import('@/pages/ticketBridge/TicketBridge'))
 const OwnedTickets = React.lazy(() => import('@/pages/ownedTickets/OwnedTickets').then(m => ({ default: m.OwnedTickets })))
 const QuoteTemplates = React.lazy(() => import('@/pages/quoteTemplates/QuoteTemplates').then(m => ({ default: m.QuoteTemplates })))
+const PolicyKb = React.lazy(() => import('@/pages/policyKb/PolicyKb').then(m => ({ default: m.PolicyKb })))
+const FunnelBoard = React.lazy(() => import('@/pages/funnel/FunnelBoard').then(m => ({ default: m.FunnelBoard })))
 const AIPlaybook = React.lazy(() => import('@/pages/aiPlaybook/AIPlaybook').then(m => ({ default: m.AIPlaybook })))
 const AIGlobal = React.lazy(() => import('@/pages/aiGlobal/AIGlobal').then(m => ({ default: m.AIGlobal })))
 const ItemProfiles = React.lazy(() => import('@/pages/itemProfiles/ItemProfiles').then(m => ({ default: m.ItemProfiles })))
@@ -349,6 +351,8 @@ function App() {
             <Route index element={<Navigate to="/dashboard" replace />} />
             <Route path="dashboard" element={<Dashboard />} />
             <Route path="data-analysis/overview" element={<DataOverview />} />
+            {/* 数据看板（询价漏斗统计） */}
+            <Route path="funnel" element={<FunnelBoard />} />
             <Route path="accounts" element={<Accounts />} />
             <Route path="accounts/shared-scan" element={<SharedScanManager />} />
             <Route path="items" element={<Items />} />
@@ -359,6 +363,8 @@ function App() {
             <Route path="owned-tickets" element={<OwnedTickets />} />
             <Route path="item-profiles" element={<ItemProfiles />} />
             <Route path="quote-templates" element={<QuoteTemplates />} />
+            {/* 政策知识库（条款类问答） */}
+            <Route path="policy-kb" element={<PolicyKb />} />
             <Route path="ai-playbook" element={<AIPlaybook />} />
             <Route path="ai-global" element={<AIGlobal />} />
             <Route path="account-login-logs" element={<Navigate to="/admin/account-login-logs" replace />} />

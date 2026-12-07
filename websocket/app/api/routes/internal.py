@@ -3311,5 +3311,7 @@ async def ai_preview(request: AIPreviewRequest):
         "has_quote": bool(tq),
         "quote_id": tq.get("quote_id") or "",
         "event": tq.get("event") or {},
+        "seat": tq.get("seat") or {},
+        "seat_policy": tq.get("seat_policy") or {},
     }
     return {"success": bool(result.get("ok")), "data": result}
