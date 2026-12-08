@@ -4,7 +4,15 @@
 > 交接原因：换 WorkBuddy 账号，新账号没有旧的会话记忆
 > 接手顺序：先读本文 → 再读 `.workbuddy/memory/MEMORY.md` → 需要细节再看 `.workbuddy/memory/2026-12-08.md`
 
-> **⚠️ 2026-12-08 更新（最新，以此为准）**：同日三批落地——①硬编码整改 `a01f40e`；②AI 总控「同步到所有账号」按钮 + P0 基线统计 `dbe848c`；③P1 多日期/票面冲突反问确认 `54fda31`（tag `p1-slot-validator-20261208`，`/seat-rules` 第 7 个开关 `slot_conflict_clarify` 可一键关）。**P2 受限工具调用挂起**（P0 数据显示多轮组合查询仅 10%，未到 20% 触发线）、**P3 完整 Agent 不做**。硬编码整改明细：`a01f40e`（tag `hardcode-fix-20261208`，改前 `rollback-20261208-before-hardcode-fix`）。VIP/SVIP 从 `area_words` 剔除并做存量迁移（问「VIP多少钱」不再误报区域）；提示词/默认规则书/问价台常量/代拍成功率里的明星名与硬编码话术全部清掉；问价台透传 `seatRules`。全量回归绿（闲鱼 seat 28/28 + ai 15/15 + 契约 6/6；票务 27/27 + 契约）。**待老板决策**：`websocket/.env:41` 的 `TICKET_BRIDGE_TEMPLATE_NAME=蔡徐坤` 要不要清空（backend-web 不读 .env，问价台兜底为空，两边行为不一致）。另产出 `docs/客服Agent与Workflow路线分析-2026-12-08.md`：当前是 workflow 不是 Agent，建议保持骨架 + 最多一轮受限只读工具调用。细节见 `.workbuddy/memory/2026-12-08.md`。
+> **⚠️ 2026-12-08 14:50 更新（最新，以此为准）**：三票源融合 + 配置化落地。闲鱼 `bec8b34`、票务 `eadd104`；回滚点 `rollback-20261208-before-routing`（闲鱼）/ `rollback-20261208-before-ownedonly`（票务）。
+> - **三票源路由**（`common/services/quote_route.py`）：商品档案新增 `ticket_template_id`（显式绑定票务模板，替代靠标题猜）+ `quote_route`（auto/group_only/owned_only）。优先级 **自有票命中 > 群票 > 没有**；代拍仍走自带价目表、不查票务。纸质票可标 owned_only 不查群。线上与沙盒共用 `resolve_quote_route()`。
+> - **票务** `/api/ask` 新增 `allowOwnedOnly`：模板没关联群但有自有票时也能报价（命中报 salePrice、不匹配 level=no 不编价），群票行为不变。
+> - **逐档报价配置化**：识别词表（含老板明确的「加多少=卖价」）、无日期反问话术、汇总格式、含糊词检测，全部搬到 `/seat-rules`「逐档报价」配置组（`ai.seat_rules.face_breakdown`），改话术不用改代码。
+> - **沙盒试聊**：模板ID/商品ID 改为下拉选名字，不用手填 ID。
+> - **踩坑**：沙盒 `route_info` 初始化时 template_id 为空，会把显式传入的模板ID冲掉 → 基准价掉线；已改为用 `request.template_id` 初始化。线上链路靠商品标题猜模板，未受影响。
+> - 验收：闲鱼 seat 39/39 + ai 15/15 + 同步 3/3 + 契约 6/6；票务 32/32 + 5/5。基准 ¥1400 / 21号没有 / 多日期反问 / 逐档 ¥1200+¥1400 全通过。章程见 `docs/项目章程-2026-12-08.md`。
+
+> **⚠️ 2026-12-08 更新（以此为准）**：同日三批落地——①硬编码整改 `a01f40e`；②AI 总控「同步到所有账号」按钮 + P0 基线统计 `dbe848c`；③P1 多日期/票面冲突反问确认 `54fda31`（tag `p1-slot-validator-20261208`，`/seat-rules` 第 7 个开关 `slot_conflict_clarify` 可一键关）。**P2 受限工具调用挂起**（P0 数据显示多轮组合查询仅 10%，未到 20% 触发线）、**P3 完整 Agent 不做**。硬编码整改明细：`a01f40e`（tag `hardcode-fix-20261208`，改前 `rollback-20261208-before-hardcode-fix`）。VIP/SVIP 从 `area_words` 剔除并做存量迁移（问「VIP多少钱」不再误报区域）；提示词/默认规则书/问价台常量/代拍成功率里的明星名与硬编码话术全部清掉；问价台透传 `seatRules`。全量回归绿（闲鱼 seat 28/28 + ai 15/15 + 契约 6/6；票务 27/27 + 契约）。**待老板决策**：`websocket/.env:41` 的 `TICKET_BRIDGE_TEMPLATE_NAME=蔡徐坤` 要不要清空（backend-web 不读 .env，问价台兜底为空，两边行为不一致）。另产出 `docs/客服Agent与Workflow路线分析-2026-12-08.md`：当前是 workflow 不是 Agent，建议保持骨架 + 最多一轮受限只读工具调用。细节见 `.workbuddy/memory/2026-12-08.md`。
 
 > **⚠️ 2026-12-07 更新**：新增「沙盒试聊」——AI 总控页最下面，填账号ID、自己当客户打字，AI 走真实链路（票务报价 → 提示词 → 模型 → 闸门）回话，但**不发消息不写库**。已提交 `9b7621a`（tag `ai-preview-sandbox-20261207`，改前 `rollback-20261207-before-preview`）。
 > 今天开机后 MySQL/Mongo/4000/8089/8090/9000 全部没起；**Mongo 必须用 `--dbpath D:\develop\Code\wx-cli-ticket\data\db`**，用 `D:\develop\MongoDB\mongod.cfg` 会得到空库（模板 0 个、AI 拿不到价）。
