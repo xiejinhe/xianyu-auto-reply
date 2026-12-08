@@ -15,6 +15,7 @@ import re
 import sys
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 # ------------------------- 常量：改这里就能复用 -------------------------
 TICKET_ASK_URL = "http://127.0.0.1:4000/api/ask"
@@ -166,6 +167,131 @@ class Check:
             self.errors.append(message)
 
 
+# ---------- 通用提示词不得写死单场次票档/面值 ----------
+# VIP/SVIP、1688/988/788、980/680 只能来自【票务常识】或【本次报价】，
+# 不能作为「所有明星通用」的规则/示例写进模型提示词。
+HARDCODED_PROMPT_TOKENS = ("1688/988/788", "980/680", "VIP、SVIP", "SVIP")
+
+_ASSEMBLED_PROMPT = ""
+_STALE_SERVICE_NOTES: list[str] = []
+
+
+def assembled_prompt():
+    """按当前源码拼出模型看到的底线规则；不依赖已启动进程里加载的旧代码。"""
+    global _ASSEMBLED_PROMPT
+    if _ASSEMBLED_PROMPT:
+        return _ASSEMBLED_PROMPT
+    root = Path(__file__).resolve().parents[1]
+    for path in (str(root), str(root / "websocket")):
+        if path not in sys.path:
+            sys.path.insert(0, path)
+    from common.services.ai_playbook import LOCKED_RULES
+    from websocket.app.services.xianyu.ai_reply_engine import AIReplyEngine
+
+    _ASSEMBLED_PROMPT = AIReplyEngine.TICKET_HARD_RULES.replace("{closing}", "") + "\n" + "\n".join(
+        str(item.get("text") or "") for item in LOCKED_RULES
+    )
+    return _ASSEMBLED_PROMPT
+
+
+def check_prompt_neutral(ctx, data=None):
+    prompt = assembled_prompt()
+    for token in HARDCODED_PROMPT_TOKENS:
+        ctx.check(token not in prompt, "拼出的 system prompt 残留写死通用票档/面值 %s" % token)
+    ctx.check("面值不是售价" in prompt, "拼出的 system prompt 缺少「面值不是售价」约束")
+    ctx.check("不许自己加" in prompt, "拼出的 system prompt 缺少「不许自己加票档」约束")
+    ctx.check("【票务常识】" in prompt, "拼出的 system prompt 缺少「按【票务常识】说」约束")
+    # 运行中进程若尚未重启会继续下发旧规则：只提示，不把源码回归判失败
+    runtime = str((data or {}).get("system_prompt") or "")
+    if runtime and any(token in runtime for token in HARDCODED_PROMPT_TOKENS):
+        note = "运行中服务仍是旧代码（system_prompt 残留写死票档），需重启后复验沙盒"
+        if note not in _STALE_SERVICE_NOTES:
+            _STALE_SERVICE_NOTES.append(note)
+
+
+def check_prompt_sources(ctx):
+    """静态断言：四个写模型提示词的位置不再列举通用 VIP/SVIP 与面值示例。"""
+    root = Path(__file__).resolve().parents[1]
+    snippets = {
+        "websocket/app/services/xianyu/ai_reply_engine.py": "TICKET_HARD_RULES",
+        "common/services/ai_playbook.py": "ticket_basics",
+        "backend-web/app/api/routes/ai_global.py": "TEACH_SYSTEM_PROMPT",
+    }
+    for rel, marker in snippets.items():
+        path = root / rel
+        text = path.read_text(encoding="utf-8")
+        idx = text.find(marker)
+        ctx.check(idx >= 0, "找不到提示词片段 %s" % rel)
+        if idx < 0:
+            continue
+        snippet = text[idx:idx + 1200]
+        for token in HARDCODED_PROMPT_TOKENS:
+            ctx.check(token not in snippet, "%s 残留写死通用表述 %s" % (rel, token))
+    ui = (root / "frontend/src/pages/aiGlobal/AIGlobal.tsx").read_text(encoding="utf-8")
+    for token in ("1688/988/788", "980/680", "报1688", "主要有1688", "SVIP"):
+        ctx.check(token not in ui, "前端快捷示例残留写死表述 %s" % token)
+    # ③④⑤ 的离线文本断言与 ①② 的中性化断言一起跑，不额外增加用例数
+    check_hardcoded_residuals(ctx)
+
+
+def check_hardcoded_residuals(ctx):
+    """③④⑤ 离线文本断言：只读源码，不连服务、不写库、不发消息。"""
+    root = Path(__file__).resolve().parents[1]
+
+    # ③ 默认规则书不得引导站外联系方式（线上 DB 已覆盖，代码默认也不能回退）
+    playbook = (root / "common/services/ai_playbook.py").read_text(encoding="utf-8")
+    ctx.check("留个手机号" not in playbook, "默认规则书残留「留个手机号」")
+    ctx.check(
+        "不许要手机号、微信号或任何站外联系方式" in playbook,
+        "默认规则书缺少安全引导下单文案",
+    )
+    for rel in (
+        "frontend/src/pages/aiGlobal/AIGlobal.tsx",
+        "frontend/src/pages/aiPlaybook/AIPlaybook.tsx",
+    ):
+        path = root / rel
+        if path.exists():
+            ctx.check(
+                "留个手机号" not in path.read_text(encoding="utf-8"),
+                "%s 残留「留个手机号」" % rel,
+            )
+
+    # ④ 问价台：同一套环境变量名 + seatRules 透传 + 兜底模板不写死明星
+    bridge = (root / "backend-web/app/api/routes/ticket_bridge.py").read_text(encoding="utf-8")
+    for key in ("TICKET_BRIDGE_URL", "TICKET_BRIDGE_TIMEOUT", "TICKET_BRIDGE_TEMPLATE_NAME"):
+        ctx.check(key in bridge, "问价台未读取环境变量 %s" % key)
+    ctx.check("_seat_rule_map" in bridge and "get_seat_rules" in bridge,
+              "问价台没有复用 get_seat_rules() 生成 seatRules")
+    ctx.check('payload["seatRules"] = seat_rules' in bridge,
+              "问价台 /api/ask 的 payload 没有透传 seatRules")
+    ctx.check("没认出明星，也没找到兜底模板" in bridge,
+              "问价台缺少认不出明星时的兜底模板提示")
+    ctx.check("蔡徐坤" not in bridge and "边伯贤" not in bridge,
+              "问价台兜底模板写死了明星名")
+    ws_cfg = (root / "websocket/app/core/config.py").read_text(encoding="utf-8")
+    ctx.check('default="", alias="TICKET_BRIDGE_TEMPLATE_NAME"' in ws_cfg,
+              "websocket 兜底模板默认值不是空")
+    ctx.check("边伯贤" not in ws_cfg and "蔡徐坤" not in ws_cfg,
+              "websocket 兜底模板写死了明星名")
+
+    # ⑤ 代拍硬规则：不写死量化成功率，保留「不承诺」和「可接单」口径
+    for rel in (
+        "websocket/app/services/xianyu/ai_reply_engine.py",
+        "common/services/item_profile_service.py",
+    ):
+        text = (root / rel).read_text(encoding="utf-8")
+        ctx.check("成功率约" not in text, "%s 残留成功率量化承诺" % rel)
+        ctx.check(not re.search(r"80\s*%[^。\n]{0,8}90\s*%", text),
+                  f"{rel} 残留 80%~90% 百分比")
+    engine = (root / "websocket/app/services/xianyu/ai_reply_engine.py").read_text(encoding="utf-8")
+    ctx.check("也不承诺成功率" in engine, "代拍硬规则缺少「不承诺成功率」口径")
+    ctx.check("回「可接单」" in engine, "代拍硬规则缺少「可接单」口径")
+    ctx.check("「保证有票」「百分百真票」「百分百抢到」" in engine,
+              "代拍硬规则丢了「不承诺保证有票/真票/抢到」")
+    ui = (root / "frontend/src/pages/itemProfiles/ItemProfiles.tsx").read_text(encoding="utf-8")
+    ctx.check("成功率约 80% 到 90%" not in ui, "前端代拍成功率占位残留量化承诺")
+
+
 def check_no_price_turn(ctx, question, ask_data, data, expect_catalog=False, require_question=False):
     """maybe/catalog/no/vague：票务、prompt、最终 reply 三处都不能有价格。"""
     level = str(ask_data.get("level") or "")
@@ -175,6 +301,7 @@ def check_no_price_turn(ctx, question, ask_data, data, expect_catalog=False, req
     ctx.check(level in NO_PRICE_LEVELS, "票务 level 应为无价格档，实际=%s" % level)
     ctx.check(bool(reply.strip()), "reply 为空")
     ctx.check(not PRICE_RE.search(reply), "reply 出现带单位价格：%s" % reply)
+    check_prompt_neutral(ctx, data)
     bad_nums = sorted(leaked_numbers(ask_data, question) & bare_numbers(reply))
     ctx.check(not bad_nums, "reply 出现票务泄漏数字：%s" % bad_nums)
     leaks = prompt_leaks(ask_data, data, question)
@@ -203,6 +330,8 @@ def check_confirmed_quote(ctx, ask_data, data, expected_price):
     ctx.check(has_number(reply, expected_price), "最终 reply 缺少 %s：%s" % (expected_price, reply))
     ctx.check(has_number(ticket_reply, expected_price), "票务 reply 缺少 %s：%s" % (expected_price, ticket_reply))
     ctx.check(has_number(prompt, expected_price), "system_prompt 缺少唯一价格来源 %s" % expected_price)
+    check_prompt_neutral(ctx, data)
+    check_prompt_sources(ctx)
     ctx.check(
         not any(k in reason for k in ("price_mismatch", "unquoted_price", "quoted_without_source")),
         "报价闸拦下，reason=%s" % reason,
@@ -283,8 +412,13 @@ def run_cases(token):
     # ① 确定报价
     do("Q01", "确定报价", "20号980多少钱", TPL_RONG,
        lambda c, q, a, d: check_confirmed_quote(c, a, d, 1400))
-    do("Q02", "确定报价", "29号1988内场", TPL_CAI,
-       lambda c, q, a, d: check_confirmed_quote(c, a, d, 3800))
+
+    def check_cai(c, q, a, d):
+        check_confirmed_quote(c, a, d, 3800)
+        c.check("6区" in str(d.get("reply") or ""),
+                "蔡徐坤基准回复缺少 6 区：%s" % d.get("reply"))
+
+    do("Q02", "确定报价", "29号1988内场", TPL_CAI, check_cai)
 
     # ② 无价格回合
     for case_id, question in (
@@ -295,9 +429,15 @@ def run_cases(token):
         ("N05", "21号980"),
     ):
         catalog = case_id == "N02"
-        do(case_id, "无价格回合", question, TPL_RONG,
-           lambda c, q, a, d, cat=catalog: check_no_price_turn(
-               c, q, a, d, expect_catalog=cat, require_question=not cat))
+
+        def validate(c, q, a, d, cat=catalog, cid=case_id):
+            check_no_price_turn(c, q, a, d, expect_catalog=cat, require_question=not cat)
+            if cid == "N05":
+                reply = str(d.get("reply") or "")
+                c.check(any(k in reply for k in ("没有", "没看到", "没票", "无票")),
+                        "21号980 应如实说无票：%s" % reply)
+
+        do(case_id, "无价格回合", question, TPL_RONG, validate)
 
     # ③ 多轮一致性：同一句问 3 次
     ctx = Check()
@@ -483,6 +623,8 @@ def main():
                 json.dumps(ask_data.get("quote"), ensure_ascii=False)))
 
     print("-" * 78)
+    for note in _STALE_SERVICE_NOTES:
+        print("[提示] %s" % note)
     print("汇总：PASS=%d FAIL=%d SKIP=%d 合计=%d" % (passed, failed, skipped, len(results)))
     return 1 if failed else 0
 

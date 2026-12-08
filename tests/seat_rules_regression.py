@@ -5,12 +5,19 @@
 只读：不写库、不改设置、不给真人发消息。
 """
 
+import asyncio
 import json
 import os
 import re
 import sys
 import urllib.error
 import urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from common.services import rule_config, seat_policy  # noqa: E402
 
 TICKET = "http://127.0.0.1:4000"
 XIANYU = "http://127.0.0.1:8089"
@@ -64,10 +71,140 @@ def ask(template_id, question):
     return status, body
 
 
+# ---------- 存量配置 / 兜底配置 的离线回归（不发请求、不写真实库） ----------
+class _FakeRecord:
+    def __init__(self, value):
+        self.value = value
+
+
+class _FakeResult:
+    def __init__(self, value):
+        self._value = value
+
+    def scalar_one_or_none(self):
+        return self._value
+
+
+class _FakeSession:
+    """只模拟 load_seat_rules 用到的两次 execute + commit。"""
+
+    def __init__(self, payload):
+        self.record = _FakeRecord(payload)
+        self.calls = 0
+        self.commits = 0
+
+    async def execute(self, _statement):
+        self.calls += 1
+        return _FakeResult(self.record.value if self.calls % 2 else self.record)
+
+    async def commit(self):
+        self.commits += 1
+
+
+class _BrokenSession(_FakeSession):
+    async def commit(self):
+        self.commits += 1
+        raise RuntimeError("模拟迁移写库失败")
+
+
+def legacy_rules():
+    """模拟线上存量配置：area_words 里还留着 VIP/SVIP。"""
+    rules = rule_config.default_seat_rules()
+    rules["area_words"] = ["区", "内场", "VIP", "SVIP", "vip", "SvIp", "看台"]
+    rules["position_words"] = ["位置", "VIP", "几区"]
+    return rules
+
+
+def check_offline_rules():
+    legacy = legacy_rules()
+    normalized = rule_config.normalize_seat_rules(legacy)
+    area = normalized["area_words"]
+    check(
+        "RULES-8 normalize 剔除遗留 VIP/SVIP",
+        not any(str(w).casefold() in ("vip", "svip") for w in area)
+        and "区" in area and "看台" in area,
+        "area_words=%s" % area,
+    )
+    check(
+        "RULES-9 position_words 不受过滤影响",
+        "VIP" in normalized["position_words"],
+        "position_words=%s" % normalized["position_words"],
+    )
+    fallback = seat_policy._fallback_normalize(legacy)
+    check(
+        "RULES-10 兜底 normalize 同步剔除",
+        not any(str(w).casefold() in ("vip", "svip") for w in fallback["area_words"])
+        and "VIP" in fallback["position_words"],
+        "fallback.area_words=%s fallback.position_words=%s"
+        % (fallback["area_words"], fallback["position_words"]),
+    )
+
+    ticket = {
+        "level": "yes",
+        "seat_policy": {"area_disclosure": "on_request", "can_search_position": True},
+    }
+    reply = "有的，6区，980票面，1400一张，位置随机。"
+    ok_vip, reason_vip, _ = seat_policy.check_area_disclosure(
+        reply, ticket, "VIP多少钱", normalized
+    )
+    ok_area, reason_area, _ = seat_policy.check_area_disclosure(
+        reply, ticket, "6区还有吗", normalized
+    )
+    check(
+        "RULES-11 问 VIP 不算问区域，区域被拦下",
+        (not ok_vip) and "area_disclosure" in reason_vip,
+        "allowed=%s reason=%s" % (ok_vip, reason_vip),
+    )
+    check(
+        "RULES-12 问 6区仍能识别区域",
+        ok_area and not reason_area,
+        "allowed=%s reason=%s" % (ok_area, reason_area),
+    )
+
+    payload = json.dumps(legacy, ensure_ascii=False)
+    session = _FakeSession(payload)
+    loaded = asyncio.run(rule_config.load_seat_rules(session))
+    stored = json.loads(session.record.value)
+    check(
+        "RULES-13 读路径一次性写回干净配置",
+        session.commits == 1
+        and not any(str(w).casefold() in ("vip", "svip") for w in loaded["area_words"])
+        and not any(
+            str(w).casefold() in ("vip", "svip") for w in stored.get("area_words") or []
+        ),
+        "commits=%s stored.area_words=%s" % (session.commits, stored.get("area_words")),
+    )
+    asyncio.run(rule_config.load_seat_rules(session))
+    check(
+        "RULES-14 配置已干净后不再重复 commit",
+        session.commits == 1,
+        "commits=%s" % session.commits,
+    )
+    broken = _BrokenSession(payload)
+    try:
+        loaded_broken = asyncio.run(rule_config.load_seat_rules(broken))
+        raised = False
+    except Exception as exc:
+        loaded_broken, raised = {}, exc
+    check(
+        "RULES-15 迁移异常不外抛，读路径仍容错",
+        (not raised)
+        and bool(loaded_broken)
+        and not any(
+            str(w).casefold() in ("vip", "svip")
+            for w in (loaded_broken.get("area_words") or [])
+        ),
+        "raised=%s area_words=%s" % (raised, loaded_broken.get("area_words")),
+    )
+
+
 def main():
     login_status, login = post(XIANYU + "/api/v1/auth/login", {"username": "admin", "password": "123456"})
     token = (login or {}).get("token")
     check("RULES-0 登录后台", status_ok(login_status, token), "status=%s token=%s" % (login_status, bool(token)))
+
+    # 0. 存量配置 / 兜底配置离线回归（VIP/SVIP 不是区域词）
+    check_offline_rules()
 
     # 1. 票务：客户不问区域 → 回复不许主动报区域
     status, body = ask(TPL_CAI, "29号1988多少钱")

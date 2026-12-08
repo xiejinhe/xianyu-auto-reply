@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import os
 import re
 import time
 from typing import Any
@@ -28,10 +29,16 @@ from common.utils.auth_scope import resolve_owner_scope
 
 router = APIRouter(tags=["票务桥调试"])
 
-# 与 websocket 侧一致的配置（从环境变量读，页面只试算不发消息）
-_TICKET_URL = "http://127.0.0.1:4000"
-_TICKET_TIMEOUT = 12.0
-_FALLBACK_TPL = "蔡徐坤"
+# 与 websocket 侧 config.py 同名同义的环境变量（页面只试算不发消息）。
+# 必须在进程环境里配置；backend-web 不会自动读 .env。
+# 兜底模板默认留空：认不出明星就报错，让老板显式配 TICKET_BRIDGE_TEMPLATE_NAME，
+# 不在代码里写死任何明星名。
+_TICKET_URL = os.getenv("TICKET_BRIDGE_URL", "http://127.0.0.1:4000").strip().rstrip("/") or "http://127.0.0.1:4000"
+try:
+    _TICKET_TIMEOUT = float(os.getenv("TICKET_BRIDGE_TIMEOUT", "12.0"))
+except (TypeError, ValueError):
+    _TICKET_TIMEOUT = 12.0
+_FALLBACK_TPL = os.getenv("TICKET_BRIDGE_TEMPLATE_NAME", "").strip()
 
 _CITY_PREFIX = "香港|澳门|深圳|广州|上海|北京|台北|高雄|新加坡|曼谷|吉隆坡|清远|珠海|佛山|东莞"
 _STOP_WORDS = {"演唱会", "门票", "现场", "代拍", "出票", "收票", "总价", "价格", "票面", "内场", "看台", "连坐", "单张"}
@@ -91,6 +98,33 @@ def _pick_template(question: str, hint: str, templates: list[dict[str, Any]], fa
     return None
 
 
+async def _seat_rule_map(session: Any = None) -> dict[str, str]:
+    """把「位置与话术规则」页配的三档来源压成票务能懂的 seatRules。
+
+    与 websocket 侧 ticket_price_bridge._seat_rule_map() 同源同口径：
+    先从库里刷一次配置（websocket 引擎每条消息也会刷），再读同一份规则，
+    让问价台试算和真发链路看到同一份位置配置。
+    读不到就返回空 dict，票务用自己的默认值，绝不让问价因为配置坏掉而失败。
+    """
+    try:
+        from common.services.seat_policy import get_seat_rules, refresh_seat_rules
+
+        if session is not None:
+            await refresh_seat_rules(session)
+        cfg = get_seat_rules(None) or {}
+        sources = cfg.get("sources") if isinstance(cfg, dict) else None
+        if not isinstance(sources, dict):
+            return {}
+        out: dict[str, str] = {}
+        for key in ("owned", "group", "daipai"):
+            value = (sources.get(key) or {}).get("report_area")
+            if value in ("always", "on_request", "never"):
+                out[key] = value
+        return out
+    except Exception:
+        return {}
+
+
 @router.get("/templates")
 async def bridge_templates(
     _current_user: User = Depends(deps.get_current_active_user),
@@ -122,6 +156,7 @@ class AskIn(BaseModel):
 async def simulate_ask(
     body: AskIn,
     _current_user: User = Depends(deps.get_current_active_user),
+    session: AsyncSession = Depends(deps.get_db_session),
 ) -> dict:
     q = (body.question or "").strip()
     if not q:
@@ -146,14 +181,24 @@ async def simulate_ask(
             if tpl is None:
                 tpl = _pick_template(q, body.itemTitle or "", templates, _FALLBACK_TPL)
             if tpl is None:
-                return {"success": False, "message": "没认出明星，也没找到兜底模板（先去建模板）", "data": None}
+                return {
+                    "success": False,
+                    "message": "没认出明星，也没找到兜底模板（请配 TICKET_BRIDGE_TEMPLATE_NAME 或手动选模板）",
+                    "data": None,
+                }
 
             # 商品标题只用于选模板；拼进问题会把标题里的年份/价格
             # 当成客户条件（2026 变预算），也会破坏「29号还有票吗」的罗列分支。
             asked = q
+            # 位置披露策略：与真发链路共用 get_seat_rules()，
+            # 让问价台看到的话术和真正发给客户的一致。
+            payload = {"templateId": str(tpl.get("_id")), "question": asked, "limit": 15}
+            seat_rules = await _seat_rule_map(session)
+            if seat_rules:
+                payload["seatRules"] = seat_rules
             r = await client.post(
                 _TICKET_URL + "/api/ask",
-                json={"templateId": str(tpl.get("_id")), "question": asked, "limit": 15},
+                json=payload,
                 timeout=_TICKET_TIMEOUT,
             )
             r.raise_for_status()

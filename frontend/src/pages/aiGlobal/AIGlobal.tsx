@@ -23,7 +23,7 @@ const PROVIDERS = [
 ]
 
 const TEACH_EXAMPLES = [
-  '我们家票面主要有1688、988、788，还有内场和看台，客户问有哪些票面你就照这个说',
+  '客户问有哪些票面，就按【票务常识】里的清单说，一个不许漏、不许自己加；票面数字只是面值，千万别当价格发出去',
   '客户问价先报到手价，票面数字只是面值，千万别当价格发出去',
   '别老催客户下单，报完价就等他自己问',
 ]
@@ -345,7 +345,7 @@ export function AIGlobal() {
             onChange={(e) => setRules(e.target.value)}
             rows={12}
             className="input-ios w-full resize-y font-mono text-xs leading-relaxed"
-            placeholder={'例如：\n你是一个卖演出票的闲鱼卖家，说话像微信聊天，1-2句说完。\n票面 1688/988/788、980/680 是面值不是售价；内场、看台、VIP、SVIP 是区域或票档。\n客户问有哪些票面就照这份清单说，但不许拿面值当价格报出去。'}
+            placeholder={'例如：\n你是一个卖演出票的闲鱼卖家，说话像微信聊天，1-2句说完。\n票面数字是面值不是售价；内场、看台、命名票这类区域或票档以【票务常识】为准。\n客户问有哪些票面就按常识列，一个不许漏、不许自己加，也绝不拿面值当价格报出去。'}
           />
           <button
             type="button"
@@ -524,7 +524,7 @@ export function AIGlobal() {
         </div>
         <div className="flex gap-2 mt-3">
           <input value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') send(input) }}
-            className="input-ios flex-1" placeholder="比如：客户问有什么票面，就报1688、988、788和内场看台" />
+            className="input-ios flex-1" placeholder="比如：客户问有什么票面，就按【票务常识】的清单说，别自己加票档" />
           <button type="button" onClick={() => send(input)} disabled={sending || !input.trim()}
             className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-4 py-2 text-xs font-medium text-white hover:bg-violet-700 disabled:opacity-50">
             <Send className="w-3.5 h-3.5" /> 发送

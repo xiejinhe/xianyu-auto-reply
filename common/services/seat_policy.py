@@ -39,6 +39,10 @@ from typing import Any, Dict, List, Optional, Tuple
 # 中文数字，用于「第三排」「前十排」这类写法
 _CN_NUM = "一二三四五六七八九十两"
 
+# 与 rule_config 同步：VIP/SVIP 是票面档位，不是客户问句里的区域词。
+# 只清 area_words，position_words 与其它词表不受影响。
+_LEGACY_TIER_WORDS = frozenset({"vip", "svip"})
+
 SOURCE_KEYS = ("owned", "group", "daipai", "none")
 REPORT_AREA_VALUES = ("always", "on_request", "never")
 GUARD_KEYS = (
@@ -156,7 +160,7 @@ def _as_report_area(value: Any, source: str) -> str:
     return "never" if source == "none" else "on_request"
 
 
-def _as_words(value: Any, fallback: List[str]) -> List[str]:
+def _as_words(value: Any, fallback: List[str], drop_legacy_tiers: bool = False) -> List[str]:
     if isinstance(value, str):
         value = value.replace("\n", ",").replace("\r", ",").split(",")
     if not isinstance(value, (list, tuple, set)):
@@ -166,7 +170,9 @@ def _as_words(value: Any, fallback: List[str]) -> List[str]:
         if isinstance(item, (dict, list, tuple, set, bytes)):
             continue
         word = str(item or "").strip()
-        if word and word not in out:
+        if not word or (drop_legacy_tiers and word.casefold() in _LEGACY_TIER_WORDS):
+            continue
+        if word not in out:
             out.append(word[:20])
         if len(out) >= 100:
             break
@@ -198,7 +204,10 @@ def _fallback_normalize(raw: Any) -> Dict[str, Any]:
             "note": (note if isinstance(note, str) else str(note or ""))[:200],
         }
     out["sources"] = sources
-    out["area_words"] = _as_words(raw.get("area_words"), base["area_words"])
+    # 与 rule_config.normalize_seat_rules 保持一致：只清 area_words 里的遗留票档
+    out["area_words"] = _as_words(
+        raw.get("area_words"), base["area_words"], drop_legacy_tiers=True
+    )
     out["position_words"] = _as_words(raw.get("position_words"), base["position_words"])
     templates = raw.get("templates") if isinstance(raw.get("templates"), dict) else {}
     out["templates"] = {

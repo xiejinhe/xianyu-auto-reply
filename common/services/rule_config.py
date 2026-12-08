@@ -56,6 +56,9 @@ MAX_VARIANT_LEN = 40
 MAX_VARIANTS = 8
 # 「不带前缀」的写法：页面里老板可以写「无」，接口直接传这些也算空串
 NO_PREFIX_TOKENS = ("无", "（无）", "-", "(无)")
+# VIP/SVIP 是票面档位（且不是所有明星都有），不是客户问句里的区域词。
+# 存量配置的 area_words 里残留过这两个词，读取/保存时一律剔除；其它词表不动。
+LEGACY_TIER_WORDS = frozenset({"vip", "svip"})
 
 
 def default_seat_rules() -> dict:
@@ -173,18 +176,46 @@ def _as_report_area(value: Any, source: str, default: str) -> str:
     return "never" if source == "none" else "on_request"
 
 
-def _as_words(value: Any, fallback: list[str]) -> list[str]:
-    """词表：字符串按分隔符拆、去空、去重、限长；类型不对回落默认。"""
+def _is_legacy_tier_word(word: Any) -> bool:
+    """仅识别完整的 VIP/SVIP（大小写不限）；「超级VIP」这类变体先不动。"""
+    return str(word or "").strip().casefold() in LEGACY_TIER_WORDS
+
+
+def _split_words(value: Any) -> Any:
+    """词表原始项：字符串按分隔符拆，其余类型原样返回。"""
     if isinstance(value, str):
-        value = value.replace("\n", ",").replace("\r", ",").split(",")
-    if not isinstance(value, (list, tuple, set)):
+        return value.replace("\n", ",").replace("\r", ",").split(",")
+    return value
+
+
+def _has_legacy_tier_words(value: Any) -> bool:
+    """原始词表里是否含遗留的 VIP/SVIP（用于判断是否需要一次性迁移）。"""
+    items = _split_words(value)
+    if not isinstance(items, (list, tuple, set)):
+        return False
+    return any(
+        not isinstance(item, (dict, list, tuple, set, bytes))
+        and _is_legacy_tier_word(item)
+        for item in items
+    )
+
+
+def _as_words(value: Any, fallback: list[str], drop_legacy_tiers: bool = False) -> list[str]:
+    """词表：字符串按分隔符拆、去空、去重、限长；类型不对回落默认。
+
+    drop_legacy_tiers 只给 area_words 用：客户问句里的 VIP/SVIP 是票档不是区域。
+    """
+    items = _split_words(value)
+    if not isinstance(items, (list, tuple, set)):
         return list(fallback)
     out: list[str] = []
-    for item in value:
+    for item in items:
         if isinstance(item, (dict, list, tuple, set, bytes)):
             continue
         word = str(item or "").strip()
-        if word and word not in out:
+        if not word or (drop_legacy_tiers and _is_legacy_tier_word(word)):
+            continue
+        if word not in out:
             out.append(word[:MAX_WORD_LEN])
         if len(out) >= MAX_WORDS:
             break
@@ -298,12 +329,41 @@ def normalize_seat_rules(raw: Any) -> dict:
         "version": _as_version(data.get("version")),
         "enabled": _as_bool(data.get("enabled"), True),
         "sources": _as_sources(data.get("sources")),
-        "area_words": _as_words(data.get("area_words"), defaults["area_words"]),
+        # 存量配置里的 VIP/SVIP 是票面档位，绝不能当客户问句的区域词
+        "area_words": _as_words(
+            data.get("area_words"), defaults["area_words"], drop_legacy_tiers=True
+        ),
         "position_words": _as_words(data.get("position_words"), defaults["position_words"]),
         "templates": _as_templates(data.get("templates")),
         "guards": _as_guards(data.get("guards")),
         "variants": _as_variants(data.get("variants")),
     }
+
+
+async def _migrate_legacy_tier_words(session: AsyncSession, normalized: dict) -> None:
+    """存量 area_words 含 VIP/SVIP 时，把规整后的配置写回一次。
+
+    只在库里确实还是旧值时写，避免每次读都 commit；任何异常都吞掉，
+    读路径照常返回规整结果，绝不因为迁移失败影响客户回复。
+    """
+    try:
+        result = await session.execute(
+            select(SystemSetting).where(SystemSetting.key == SEAT_RULES_KEY)
+        )
+        record = result.scalar_one_or_none()
+        if record is None:
+            return
+        current = record.value
+        if not isinstance(current, (dict, list)):
+            current = _parse_json(current)
+        if not isinstance(current, dict) or not _has_legacy_tier_words(
+            current.get("area_words")
+        ):
+            return
+        record.value = json.dumps(normalized, ensure_ascii=False)
+        await session.commit()
+    except Exception:
+        return
 
 
 async def load_seat_rules(session: Optional[AsyncSession] = None) -> dict:
@@ -324,7 +384,12 @@ async def load_seat_rules(session: Optional[AsyncSession] = None) -> dict:
         if parsed is None:
             return default_seat_rules()
         raw = parsed
-    return normalize_seat_rules(raw)
+    legacy = isinstance(raw, dict) and _has_legacy_tier_words(raw.get("area_words"))
+    normalized = normalize_seat_rules(raw)
+    if legacy:
+        # VIP/SVIP 已剔除：顺手写回，让 /seat-rules 页面也看到干净配置
+        await _migrate_legacy_tier_words(session, normalized)
+    return normalized
 
 
 async def save_seat_rules(session: AsyncSession, rules: Any) -> dict:

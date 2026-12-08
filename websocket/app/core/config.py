@@ -67,8 +67,10 @@ class WebSocketConfig(BaseConfig):
     ticket_bridge_url: str = Field(
         default="http://127.0.0.1:4000", alias="TICKET_BRIDGE_URL"
     )
+    # 兜底模板默认留空：认不出明星就不猜，让老板在 .env 里显式配
+    # TICKET_BRIDGE_TEMPLATE_NAME，与问价台保持同一套环境变量名。
     ticket_bridge_template_name: str = Field(
-        default="边伯贤", alias="TICKET_BRIDGE_TEMPLATE_NAME"
+        default="", alias="TICKET_BRIDGE_TEMPLATE_NAME"
     )
     ticket_bridge_timeout: float = Field(default=12.0, alias="TICKET_BRIDGE_TIMEOUT")
 

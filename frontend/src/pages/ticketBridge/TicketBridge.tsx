@@ -118,6 +118,7 @@ export default function TicketBridge() {
         模拟闲鱼客户问价：填问题、选商品，立刻看到系统会回什么话。
         <b className="text-slate-700 dark:text-slate-300">这里只是试算，不会真的发给任何客户。</b>
         真发给客户的话术在下面「最近记录」里（只有樱花飞舞 ↔ 保证有票的测试消息才会真发）。
+        位置披露按「位置与话术规则」页的配置透传，和真发链路用的是同一份规则。
       </p>
 
       <div className="grid grid-cols-1 lg:grid-cols-5 gap-4">
@@ -142,7 +143,7 @@ export default function TicketBridge() {
           <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1 mt-4">商品标题（可选，用来认是哪个明星）</label>
           <input
             value={itemTitle} onChange={(e) => setItemTitle(e.target.value)}
-            placeholder="例如：香港蔡徐坤演唱会门票" className={inputCls}
+            placeholder="例如：香港某明星演唱会门票" className={inputCls}
           />
 
           <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1 mt-4">或直接指定模板（可选）</label>
@@ -150,6 +151,9 @@ export default function TicketBridge() {
             <option value="">自动识别明星（推荐）</option>
             {templates.map((t) => <option key={t._id} value={t._id}>{t.name}</option>)}
           </select>
+          <p className="text-xs text-slate-400 mt-1.5">
+            认不出明星且没配兜底模板时会提示失败：请在环境里配 TICKET_BRIDGE_TEMPLATE_NAME，或在这里手动选模板。
+          </p>
 
           <button onClick={run} disabled={loading}
             className="mt-5 w-full flex items-center justify-center gap-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white py-2.5 text-sm font-medium">

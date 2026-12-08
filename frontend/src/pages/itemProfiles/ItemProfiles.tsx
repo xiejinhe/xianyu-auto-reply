@@ -704,7 +704,7 @@ export function ItemProfiles() {
                     <RuleField label="一开退票" value={form.rule_answers?.refund_1} placeholder="一开规定时间内可免费退，只收帮抢服务费" onChange={v => update('rule_answers', { ...form.rule_answers, refund_1: v })} />
                     <RuleField label="二开退票" value={form.rule_answers?.refund_2} placeholder="二开退票扣约 30% 手续费，各场不同" onChange={v => update('rule_answers', { ...form.rule_answers, refund_2: v })} />
                     <RuleField label="三开退票" value={form.rule_answers?.refund_3} placeholder="三开完全不退，需收帮抢服务费加票面本金" onChange={v => update('rule_answers', { ...form.rule_answers, refund_3: v })} />
-                    <RuleField label="成功率" value={form.rule_answers?.success_rate} placeholder="成功率约 80% 到 90%，不承诺百分百抢到" onChange={v => update('rule_answers', { ...form.rule_answers, success_rate: v })} />
+                    <RuleField label="成功率" value={form.rule_answers?.success_rate} placeholder="不承诺成功率，客户问有没有票回可接单" onChange={v => update('rule_answers', { ...form.rule_answers, success_rate: v })} />
                   </div>
                   <RuleField label="报价性质" value={form.rule_answers?.price_nature} placeholder="这是帮您抢票的服务费，票面本金我做链接时一起放进去" onChange={v => update('rule_answers', { ...form.rule_answers, price_nature: v })} />
                 </Card>
