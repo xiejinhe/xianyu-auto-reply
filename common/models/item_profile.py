@@ -58,6 +58,9 @@ class ItemProfile(Base):
     quote_route: Mapped[str] = mapped_column(
         String(20), default="auto", comment="报价路由：auto/group_only/owned_only"
     )
+    # 可卖的自有票ID列表（勾选）。自有票是公共池、不绑账号，
+    # 「哪个商品能卖哪几张」只记在档案这一侧，避免一张票一张票绑账号。
+    owned_ticket_ids: Mapped[list | None] = mapped_column(JSON, comment="可卖的自有票ID列表")
 
     # 通用事实（给 AI 的「是什么」）
     artist: Mapped[str] = mapped_column(String(120), default="", comment="艺人/演出名")

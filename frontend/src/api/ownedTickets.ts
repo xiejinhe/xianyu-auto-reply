@@ -2,6 +2,12 @@ import { get, post, put, del } from '@/utils/request'
 
 const PREFIX = '/api/v1/owned-tickets'
 
+/**
+ * 自有票库存（公共池）
+ *
+ * 账号和模板都不是必填：留空 = 所有账号共用这几张票。
+ * 「哪个商品能卖哪几张」记在商品档案里勾选，不记在票上。
+ */
 export interface OwnedTicket {
   id: number
   account_id: string
@@ -22,8 +28,8 @@ export interface OwnedTicket {
 }
 
 export interface OwnedTicketInput {
-  account_id: string
-  template_name: string
+  account_id?: string
+  template_name?: string
   day: string
   tier: string
   face_value: number
@@ -37,8 +43,11 @@ export interface OwnedTicketInput {
   note: string
 }
 
-export async function listOwnedTickets(accountId?: string): Promise<OwnedTicket[]> {
-  const q = accountId ? `?account_id=${encodeURIComponent(accountId)}` : ''
+export async function listOwnedTickets(accountId?: string, ids?: number[]): Promise<OwnedTicket[]> {
+  const params = new URLSearchParams()
+  if (accountId) params.set('account_id', accountId)
+  if (ids && ids.length) params.set('ids', ids.join(','))
+  const q = params.toString() ? `?${params.toString()}` : ''
   const r = await get<{ success: boolean; data: OwnedTicket[] }>(`${PREFIX}${q}`)
   return r.data || []
 }

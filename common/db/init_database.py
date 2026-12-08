@@ -1981,9 +1981,9 @@ class DatabaseInitializer:
         "xy_owned_tickets": """
             CREATE TABLE IF NOT EXISTS xy_owned_tickets (
                 id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '主键ID',
-                account_id VARCHAR(80) NOT NULL COMMENT '所属闲鱼账号ID',
+                account_id VARCHAR(80) NULL COMMENT '所属闲鱼账号ID（空=公共池，所有账号可用）',
                 owner_id BIGINT NOT NULL DEFAULT 0 COMMENT '归属用户ID',
-                template_name VARCHAR(120) NOT NULL COMMENT '对应模板/明星名',
+                template_name VARCHAR(120) DEFAULT '' COMMENT '备注名（选填，如 容祖儿；不再参与匹配）',
                 day VARCHAR(40) DEFAULT '' COMMENT '演出日期（如 20号 / 11.28）',
                 day_num INT NOT NULL DEFAULT 0 COMMENT '日期数字',
                 tier VARCHAR(80) DEFAULT '' COMMENT '票档（如 980票面 / VIP）',
@@ -1999,7 +1999,7 @@ class DatabaseInitializer:
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
                 updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
                 INDEX idx_owned_ticket_account (account_id),
-                INDEX idx_owned_ticket_tpl (account_id, template_name)
+                INDEX idx_owned_ticket_item (item_id)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='自有票库存表';
         """,
 
@@ -2016,6 +2016,7 @@ class DatabaseInitializer:
                 template_id VARCHAR(80) DEFAULT '' COMMENT '兼容旧字段：绑定的票务模板ID',
                 ticket_template_id VARCHAR(64) DEFAULT '' COMMENT '显式绑定的票务模板ID',
                 quote_route VARCHAR(20) DEFAULT 'auto' COMMENT '报价路由：auto/group_only/owned_only',
+                owned_ticket_ids JSON DEFAULT NULL COMMENT '可卖的自有票ID列表（勾选，公共池）',
                 artist VARCHAR(120) DEFAULT '' COMMENT '艺人/演出名',
                 venue VARCHAR(160) DEFAULT '' COMMENT '场馆',
                 show_dates JSON DEFAULT NULL COMMENT '演出日期列表',
@@ -2040,6 +2041,7 @@ class DatabaseInitializer:
             ("targets", "JSON DEFAULT NULL COMMENT '关联的账号商品列表 [{account_id,item_id}]'", "name"),
             ("ticket_template_id", "VARCHAR(64) DEFAULT '' COMMENT '显式绑定的票务模板ID'", "template_id"),
             ("quote_route", "VARCHAR(20) DEFAULT 'auto' COMMENT '报价路由：auto/group_only/owned_only'", "ticket_template_id"),
+            ("owned_ticket_ids", "JSON DEFAULT NULL COMMENT '可卖的自有票ID列表（勾选，公共池）'", "quote_route"),
         ],
         "xy_keyword_rules": [
             ("location_name", "VARCHAR(255) DEFAULT NULL COMMENT '站外联系方式定位名称'", "image_url"),
@@ -2406,6 +2408,42 @@ class DatabaseInitializer:
                     logger.info("✓ xy_item_profiles: 已移除旧唯一键（支持一份档案多商品）")
             except Exception as e:
                 logger.warning(f"✗ xy_item_profiles 移除唯一键失败: {describe_ddl_error(e)}")
+
+            # 自有票改「公共池」：库存不再绑账号，多账号卖同几张票靠商品档案勾选。
+            # account_id 必须放开 NOT NULL，否则公共池票插不进去。
+            try:
+                nullable = await conn.execute(text("""
+                    SELECT IS_NULLABLE FROM information_schema.COLUMNS
+                    WHERE TABLE_SCHEMA = DATABASE()
+                      AND TABLE_NAME = 'xy_owned_tickets'
+                      AND COLUMN_NAME = 'account_id'
+                """))
+                is_nullable = nullable.scalar()
+                if is_nullable == "NO":
+                    await conn.execute(text(
+                        "ALTER TABLE xy_owned_tickets "
+                        "MODIFY COLUMN account_id VARCHAR(80) NULL "
+                        "COMMENT '所属闲鱼账号ID（空=公共池，所有账号可用）'"
+                    ))
+                    logger.info("✓ xy_owned_tickets: account_id 已改为可空（公共池）")
+            except Exception as e:
+                logger.warning(f"✗ xy_owned_tickets account_id 改可空失败: {describe_ddl_error(e)}")
+
+            # 公共池需要按商品 / 按ID查票，补一个 item_id 索引（老库没有）
+            try:
+                idx = await conn.execute(text("""
+                    SELECT COUNT(*) FROM information_schema.STATISTICS
+                    WHERE TABLE_SCHEMA = DATABASE()
+                      AND TABLE_NAME = 'xy_owned_tickets'
+                      AND INDEX_NAME = 'idx_owned_ticket_item'
+                """))
+                if idx.scalar() == 0:
+                    await conn.execute(text(
+                        "ALTER TABLE xy_owned_tickets ADD INDEX idx_owned_ticket_item (item_id)"
+                    ))
+                    logger.info("✓ xy_owned_tickets: 已添加 item_id 索引")
+            except Exception as e:
+                logger.warning(f"✗ xy_owned_tickets item_id 索引创建失败: {describe_ddl_error(e)}")
 
             for table_name, columns in self.COLUMN_MIGRATIONS.items():
                 for col_name, col_def, after_col in columns:

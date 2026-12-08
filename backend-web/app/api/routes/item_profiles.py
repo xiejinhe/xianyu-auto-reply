@@ -26,6 +26,7 @@ from common.schemas.common import ApiResponse
 from common.services.item_profile_service import normalize_face_values, normalize_targets
 from common.services.quote_route import (
     FIELD_LEGACY_TEMPLATE_ID,
+    FIELD_OWNED_TICKET_IDS,
     FIELD_QUOTE_ROUTE,
     FIELD_TICKET_TEMPLATE_ID,
     normalize_quote_route,
@@ -34,6 +35,27 @@ from common.services.quote_route import (
 router = APIRouter(prefix="/item-profiles")
 
 EDIT_USERS_KEY = "item_profile.editable_users"
+
+
+def _int_list(value: Any) -> list:
+    """把勾选的自有票ID规整为正整数列表（去重、丢弃非法值）。"""
+    raw = value
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except Exception:
+            raw = [x for x in raw.replace("，", ",").split(",")]
+    if not isinstance(raw, list):
+        return []
+    out = []
+    for x in raw:
+        try:
+            n = int(str(x).strip())
+        except (TypeError, ValueError):
+            continue
+        if n > 0 and n not in out:
+            out.append(n)
+    return out
 
 
 def _json_list(value: Any) -> list:
@@ -73,6 +95,7 @@ def _data(p: ItemProfile) -> dict:
         "template_id": p.template_id or "",
         FIELD_TICKET_TEMPLATE_ID: getattr(p, FIELD_TICKET_TEMPLATE_ID, "") or "",
         FIELD_QUOTE_ROUTE: normalize_quote_route(getattr(p, FIELD_QUOTE_ROUTE, "auto")),
+        FIELD_OWNED_TICKET_IDS: _int_list(getattr(p, FIELD_OWNED_TICKET_IDS, None)),
         "artist": p.artist or "",
         "venue": p.venue or "",
         "show_dates": _json_list(p.show_dates),
@@ -115,6 +138,8 @@ class ProfileRequest(BaseModel):
     template_id: str = ""
     ticket_template_id: str = ""
     quote_route: str = Field("auto", description="auto/group_only/owned_only")
+    # 可卖的自有票（公共池勾选）；留空数组 = 没勾过，按老逻辑用 item_id 匹配
+    owned_ticket_ids: list = []
     artist: str = ""
     venue: str = ""
     show_dates: list = []
@@ -139,6 +164,7 @@ def _normalize_payload(payload: ProfileRequest) -> dict:
     data["business_type"] = bt
     # 报价路由：新字段是真相源，老 template_id 继续镜像写一份给旧客户端/旧链路兜底
     data[FIELD_QUOTE_ROUTE] = normalize_quote_route(data.get(FIELD_QUOTE_ROUTE))
+    data[FIELD_OWNED_TICKET_IDS] = _int_list(data.get(FIELD_OWNED_TICKET_IDS))
     tid = str(data.get(FIELD_TICKET_TEMPLATE_ID) or "").strip()[:64]
     if not tid:
         tid = str(data.get(FIELD_LEGACY_TEMPLATE_ID) or "").strip()[:64]

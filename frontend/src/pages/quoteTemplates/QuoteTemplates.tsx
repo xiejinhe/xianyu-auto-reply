@@ -153,14 +153,18 @@ export function QuoteTemplates() {
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-xl font-semibold flex items-center gap-2">
-            <MessageSquareQuote className="w-5 h-5 text-violet-500" /> 话术模板
+            <MessageSquareQuote className="w-5 h-5 text-violet-500" /> AI 关闭时用的报价话术
           </h1>
           <p className="text-sm text-slate-500 mt-1">
             客户问价时，价格由票务算好填进 {'{core}'}；这里只决定"怎么说"，怎么改都不会改错价。
           </p>
+          <p className="text-xs text-amber-600 dark:text-amber-400 mt-1">
+            只有「客服工作方式」选「只报价，不接 AI」时才用这里的模板；
+            AI 开着的时候走的是「AI 话术」那一套，改这里不会生效。
+          </p>
         </div>
-        <div className="flex items-center gap-2">
-          <button onClick={() => accountId && load(accountId)} className="btn-ios-secondary flex items-center gap-1.5">
+        <div className="flex items-center gap-2 shrink-0">
+          <button onClick={() => accountId && load(accountId)} className="btn-ios-secondary flex items-center gap-1.5 whitespace-nowrap">
             <RefreshCw className="w-4 h-4" /> 刷新
           </button>
           <button onClick={handleSave} disabled={saving || !accountId} className="btn-ios-primary flex items-center gap-1.5">

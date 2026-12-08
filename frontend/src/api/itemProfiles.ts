@@ -26,6 +26,8 @@ export interface ItemProfile {
   ticket_template_id: string
   /** auto=自有票优先再群票；group_only=只查群；owned_only=只查自有票 */
   quote_route: 'auto' | 'group_only' | 'owned_only'
+  /** 可卖的自有票ID（从公共库存池勾选）；空=没勾过，按老逻辑用 item_id 匹配 */
+  owned_ticket_ids: number[]
   artist: string
   venue: string
   show_dates: string[]
@@ -92,6 +94,7 @@ export const emptyProfile = (accountId = '', itemId = ''): ItemProfile => ({
   template_id: '',
   ticket_template_id: '',
   quote_route: 'auto',
+  owned_ticket_ids: [],
   artist: '',
   venue: '',
   show_dates: [],

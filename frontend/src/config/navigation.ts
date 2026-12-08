@@ -139,11 +139,19 @@ export const mainNavItems: NavEntry[] = [
   { key: 'ticket-bridge', icon: Ticket, label: '闲鱼问价台', path: '/ticket-bridge' },
   { key: 'owned-tickets', icon: PackageCheck, label: '自有票库存', path: '/owned-tickets' },
   { key: 'item-profiles', icon: BookOpen, label: '商品档案', path: '/item-profiles' },
-  { key: 'quote-templates', icon: MessageSquareQuote, label: '话术模板', path: '/quote-templates' },
-  { key: 'seat-rules', icon: MapPin, label: '位置与话术规则', path: '/seat-rules' },
-  { key: 'policy-kb', icon: BookMarked, label: '政策知识库', path: '/policy-kb' },
-  { key: 'ai-global', icon: Key, label: 'AI 总控', path: '/ai-global' },
-  { key: 'ai-playbook', icon: Bot, label: 'AI 规则书', path: '/ai-playbook' },
+  {
+    // 原来散在 5 个菜单（AI总控 / AI规则书 / 位置与话术规则 / 话术模板 / 政策知识库），
+    // 按"什么时候用"收成一个入口，页面本身没动。
+    key: 'service-config',
+    icon: MessageSquareQuote,
+    label: '客服配置',
+    children: [
+      { key: 'service-config-voice', icon: Key, label: '① 说话的底子', path: '/service-config/voice' },
+      { key: 'service-config-script', icon: MessageSquareQuote, label: '② 报价话术', path: '/service-config/script' },
+      { key: 'service-config-policy', icon: BookMarked, label: '③ 政策知识库', path: '/service-config/policy' },
+      { key: 'service-config-account', icon: Bot, label: '④ 账号微调', path: '/service-config/account' },
+    ],
+  },
   { key: 'risk-logs', icon: Shield, label: '风控日志', path: '/risk-logs' },
   { key: 'message-filters', icon: Filter, label: '消息过滤', path: '/message-filters' },
   { key: 'notification-channels', icon: Bell, label: '通知渠道', path: '/notification-channels' },

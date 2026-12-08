@@ -405,7 +405,7 @@ export function AIGlobal() {
         </section>
       </div>
 
-      <section className="rounded-xl border border-amber-200 dark:border-amber-900/50 bg-amber-50/40 dark:bg-amber-950/20 p-5 space-y-3">
+      <section id="ai-redline" className="rounded-xl border border-amber-200 dark:border-amber-900/50 bg-amber-50/40 dark:bg-amber-950/20 p-5 space-y-3">
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-2">
             <ShieldAlert className="w-4 h-4 text-amber-600" /> 红线词 · 说出口就要赔钱或违规
@@ -643,7 +643,7 @@ export function AIGlobal() {
         )}
       </section>
 
-      <section className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/40 p-5">
+      <section id="ai-faq" className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/40 p-5">
         <div className="flex items-center gap-2 mb-1">
           <ShieldAlert className="w-4 h-4 text-slate-500" />
           <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">固定问答（命中即回，不调模型）</h3>
@@ -656,7 +656,7 @@ export function AIGlobal() {
           className="input-ios w-full text-xs font-mono" placeholder={'取票,怎么取票 => 电子票，闲鱼拍下后我帮你确认，具体取票方式我帮你确认下\n真假, genuine => 正规渠道，我帮你确认下'} />
       </section>
 
-      <section className="rounded-xl border border-emerald-200 dark:border-emerald-900/50 bg-white dark:bg-slate-800/40 p-5">
+      <section id="ai-sandbox" className="rounded-xl border border-emerald-200 dark:border-emerald-900/50 bg-white dark:bg-slate-800/40 p-5">
         <div className="flex items-center gap-2 mb-1">
           <FlaskConical className="w-4 h-4 text-emerald-600" />
           <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">沙盒试聊（不发消息，随便试）</h3>

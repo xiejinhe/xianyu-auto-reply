@@ -15,6 +15,9 @@ import { PageLoading } from '@/components/common/Loading'
 import { ConfirmModal } from '@/components/common/ConfirmModal'
 import LocationContactReplyFields, { DEFAULT_LOCATION_TITLE, type LocationContactReplyValue } from '@/pages/common/LocationContactReplyFields'
 import { getUserSetting } from '@/api/settings'
+import {
+  WORK_MODES, detectWorkMode, describeActiveScript, type AiChatMode,
+} from '@/config/workModes'
 import { DeliveryBlockRulesModal } from './DeliveryBlockRulesModal'
 import { RefundCancelModal } from './RefundCancelModal'
 import { AgreeDeliverModal } from './AgreeDeliverModal'
@@ -301,6 +304,12 @@ export function Accounts() {
   const [replyPolicyAccount, setReplyPolicyAccount] = useState<AccountWithKeywordCount | null>(null)
   const [replyMode, setReplyMode] = useState<'auto' | 'ticket_only' | 'quote_only' | 'off'>('auto')
   const [replyModeTogglingId, setReplyModeTogglingId] = useState<string | null>(null)
+  // 客服工作方式：把 reply_mode + ai_chat_mode 合成一个选择，避免老板面对两套 off/quote_only
+  const [workAiMode, setWorkAiMode] = useState<AiChatMode>('quote_guide')
+  const [initialWorkAiMode, setInitialWorkAiMode] = useState<AiChatMode>('quote_guide')
+  const [workAiEnabled, setWorkAiEnabled] = useState(false)
+  const [workModeLoading, setWorkModeLoading] = useState(false)
+  const [advancedOpen, setAdvancedOpen] = useState(false)
   const [riskDelayMin, setRiskDelayMin] = useState(3)
   const [riskDelayMax, setRiskDelayMax] = useState(15)
   const [riskRate, setRiskRate] = useState(20)
@@ -1913,7 +1922,7 @@ export function Accounts() {
     }
   }
 
-  const openReplyPolicyModal = (account: AccountWithKeywordCount) => {
+  const openReplyPolicyModal = async (account: AccountWithKeywordCount) => {
     setReplyPolicyAccount(account)
     const rc = (account as any).risk_control || {}
     setReplyMode(((account as any).reply_mode as 'auto' | 'ticket_only' | 'quote_only' | 'off') || 'auto')
@@ -1921,7 +1930,23 @@ export function Accounts() {
     setRiskDelayMax(rc.delay_max ?? 15)
     setRiskRate(rc.rate_per_min ?? 20)
     setRiskRotate(rc.rotate_enabled !== false)
+    setAdvancedOpen(false)
     setActiveModal('reply-policy')
+    // AI 档位存在另一张表，这里补查一次，才能把"客服工作方式"合成一档
+    setWorkModeLoading(true)
+    try {
+      const s = await getAIReplySettings(account.id)
+      const ai = ((s.ai_chat_mode as AiChatMode) || 'quote_guide')
+      setWorkAiMode(ai)
+      setInitialWorkAiMode(ai)
+      setWorkAiEnabled(!!(s.ai_enabled ?? s.enabled))
+    } catch {
+      setWorkAiMode('quote_guide')
+      setInitialWorkAiMode('quote_guide')
+      setWorkAiEnabled(false)
+    } finally {
+      setWorkModeLoading(false)
+    }
   }
 
   const handleSaveReplyPolicy = async () => {
@@ -1929,6 +1954,16 @@ export function Accounts() {
     if (riskDelayMin > riskDelayMax) {
       addToast({ type: 'error', message: '延迟下限不能大于上限' })
       return
+    }
+    // 选了要 AI 的档位但 AI 没开：别静默失败，直接告诉他去哪开
+    const picked = WORK_MODES.find(
+      m => m.reply_mode === replyMode && m.ai_chat_mode === workAiMode,
+    )
+    if (picked?.needs_ai && !workAiEnabled) {
+      addToast({
+        type: 'warning',
+        message: '这档要 AI 参与，但这个账号的 AI 还没开。已保存档位，请到「AI 设置」里打开 AI 开关',
+      })
     }
     try {
       setReplyPolicySaving(true)
@@ -1941,13 +1976,17 @@ export function Accounts() {
           rotate_enabled: riskRotate,
         },
       })
-      if (result.success) {
-        addToast({ type: 'success', message: '回复策略已保存' })
-        closeModal()
-        loadAccounts()
-      } else {
+      if (!result.success) {
         addToast({ type: 'error', message: result.message || '保存失败' })
+        return
       }
+      // AI 档位只在真的变了才写，避免动到 Key/模型等其它配置
+      if (workAiMode !== initialWorkAiMode) {
+        await updateAIReplySettings(replyPolicyAccount.id, { ai_chat_mode: workAiMode })
+      }
+      addToast({ type: 'success', message: '客服工作方式已保存' })
+      closeModal()
+      loadAccounts()
     } catch {
       addToast({ type: 'error', message: '保存失败' })
     } finally {
@@ -3011,7 +3050,7 @@ export function Accounts() {
                       className="w-full flex items-center gap-2 px-3 py-2 text-xs hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
                     >
                       <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
-                      <span className="text-slate-700 dark:text-slate-300">回复策略·防风控</span>
+                      <span className="text-slate-700 dark:text-slate-300">客服工作方式·防风控</span>
                     </button>
                     <button
                       onClick={() => { openReplyDelayModal(account); setMoreMenuAccountId(null) }}
@@ -4179,6 +4218,10 @@ export function Accounts() {
                       <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                         决定 AI 管多少：只报价 / 报价+引导 / 全程接管 / 直接关停
                       </p>
+                      <p className="text-[11px] text-amber-600 dark:text-amber-400 mt-1">
+                        这一项和「回复档位」是同一个东西的两半。建议改用账号菜单里的
+                        「客服工作方式」一次选完，不用两边对。
+                      </p>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       {AI_CHAT_MODE_OPTIONS.map((opt) => (
@@ -4711,7 +4754,7 @@ export function Accounts() {
         <div className="modal-overlay">
           <div className="modal-content max-w-lg">
             <div className="modal-header">
-              <h2 className="modal-title">回复策略 · 防风控</h2>
+              <h2 className="modal-title">客服工作方式</h2>
               <button onClick={closeModal} className="modal-close">
                 <X className="w-4 h-4" />
               </button>
@@ -4721,31 +4764,118 @@ export function Accounts() {
                 账号: <span className="font-medium">{replyPolicyAccount.id}</span>
               </div>
 
-              {/* 四档开关 */}
+              {/* 一句话说清"现在到底哪套生效"——老板最容易被这个坑到 */}
+              <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 px-3 py-2 text-xs text-slate-600 dark:text-slate-300">
+                {workModeLoading ? '正在读取 AI 档位…' : describeActiveScript(replyMode, workAiMode)}
+                {!workModeLoading && !detectWorkMode(replyMode, workAiMode) && (
+                  <span className="ml-2 px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">
+                    自定义组合
+                  </span>
+                )}
+              </div>
+
+              {/* 一个选择管到底：写 reply_mode + ai_chat_mode 两个字段 */}
               <div>
-                <div className="text-sm font-medium mb-2">自动回复档位</div>
-                <div className="grid grid-cols-2 gap-2">
-                  {([
-                    { v: 'auto', t: '全自动', d: '问价先走票务报价，其他问题交给 AI / 关键词' },
-                    { v: 'ticket_only', t: '只自动报价', d: '不接 AI 也能用：只回问价，多套模板轮换，其他消息不回' },
-                    { v: 'quote_only', t: '只查价', d: '只算价记日志，不回复（自己盯盘用）' },
-                    { v: 'off', t: '全关', d: '人工接管：连查价都不做' },
-                  ] as const).map((o) => (
-                    <button
-                      key={o.v}
-                      type="button"
-                      onClick={() => setReplyMode(o.v)}
-                      className={`text-left p-3 rounded-lg border transition-colors ${
-                        replyMode === o.v
-                          ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-900/30'
-                          : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
-                      }`}
-                    >
-                      <div className="text-sm font-medium">{o.t}</div>
-                      <div className="text-xs text-slate-500 mt-1">{o.d}</div>
-                    </button>
-                  ))}
+                <div className="text-sm font-medium mb-1">客户来了怎么办</div>
+                <div className="text-xs text-slate-500 mb-2">
+                  选一档就行，不用管背后是两个开关。
                 </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {WORK_MODES.map((m) => {
+                    const active = replyMode === m.reply_mode && workAiMode === m.ai_chat_mode
+                    const toneCls = active
+                      ? (m.tone === 'emerald'
+                        ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-900/30'
+                        : m.tone === 'blue'
+                          ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/30'
+                          : m.tone === 'violet'
+                            ? 'border-violet-500 bg-violet-50 dark:bg-violet-900/30'
+                            : 'border-slate-500 bg-slate-100 dark:bg-slate-800')
+                      : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+                    return (
+                      <button
+                        key={m.key}
+                        type="button"
+                        onClick={() => { setReplyMode(m.reply_mode); setWorkAiMode(m.ai_chat_mode) }}
+                        className={`text-left p-3 rounded-lg border transition-colors ${toneCls}`}
+                      >
+                        <div className="text-sm font-medium flex items-center gap-1.5">
+                          {m.label}
+                          {m.needs_ai && !workAiEnabled && (
+                            <span className="text-[10px] px-1 py-0.5 rounded bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">
+                              AI 未开
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs text-slate-500 mt-1">{m.desc}</div>
+                        <div className="text-[11px] text-slate-400 mt-1">报价话术：{m.script}</div>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+
+              {/* 高级：老的两套开关，需要精细控制的人再用 */}
+              <div className="border-t border-slate-200 dark:border-slate-700 pt-3">
+                <button
+                  type="button"
+                  onClick={() => setAdvancedOpen(v => !v)}
+                  className="flex items-center gap-1 text-xs text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
+                >
+                  <ChevronDown className={`w-3.5 h-3.5 transition-transform ${advancedOpen ? 'rotate-180' : ''}`} />
+                  高级：手动指定档位（一般不用动）
+                </button>
+                {advancedOpen && (
+                  <div className="mt-3 space-y-3">
+                    <div>
+                      <div className="text-xs font-medium mb-1.5 text-slate-600 dark:text-slate-300">自动回复档位</div>
+                      <div className="grid grid-cols-2 gap-2">
+                        {([
+                          { v: 'auto', t: '全自动', d: '问价先走票务报价，其他问题交给 AI / 关键词' },
+                          { v: 'ticket_only', t: '只自动报价', d: '不接 AI 也能用：只回问价，多套模板轮换，其他消息不回' },
+                          { v: 'quote_only', t: '只查价', d: '只算价记日志，不回复（自己盯盘用）' },
+                          { v: 'off', t: '全关', d: '人工接管：连查价都不做' },
+                        ] as const).map((o) => (
+                          <button
+                            key={o.v}
+                            type="button"
+                            onClick={() => setReplyMode(o.v)}
+                            className={`text-left p-2 rounded-lg border transition-colors ${
+                              replyMode === o.v
+                                ? 'border-slate-500 bg-slate-100 dark:bg-slate-800'
+                                : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            <div className="text-xs font-medium">{o.t}</div>
+                            <div className="text-[11px] text-slate-500 mt-0.5">{o.d}</div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-xs font-medium mb-1.5 text-slate-600 dark:text-slate-300">
+                        AI 介入深度（仅「全自动」档位下才有意义）
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        {AI_CHAT_MODE_OPTIONS.map((o) => (
+                          <button
+                            key={o.value}
+                            type="button"
+                            onClick={() => setWorkAiMode(o.value)}
+                            className={`text-left p-2 rounded-lg border transition-colors ${
+                              workAiMode === o.value
+                                ? 'border-slate-500 bg-slate-100 dark:bg-slate-800'
+                                : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            <div className="text-xs font-medium">{o.label}</div>
+                            <div className="text-[11px] text-slate-500 mt-0.5">{o.desc}</div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* 防风控参数 */}
@@ -4795,7 +4925,7 @@ export function Accounts() {
             <div className="modal-footer">
               <button type="button" onClick={closeModal} className="btn-ios-secondary" disabled={replyPolicySaving}>取消</button>
               <button type="button" onClick={handleSaveReplyPolicy} className="btn-ios-primary" disabled={replyPolicySaving}>
-                {replyPolicySaving ? '保存中...' : '保存策略'}
+                {replyPolicySaving ? '保存中...' : '保存工作方式'}
               </button>
             </div>
           </div>

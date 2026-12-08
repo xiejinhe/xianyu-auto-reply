@@ -1,7 +1,8 @@
 /**
- * 自有票库存管理页
+ * 自有票库存管理页（公共池）
  *
- * 老板手上的现货，优先于微信群行情报给客户。库存放闲鱼本系统，
+ * 老板手上的现货，优先于微信群行情报给客户。**库存不绑账号**：好几个号
+ * 卖同几张票，只需要在「商品档案」里勾选，不用一张票一张票填账号。
  * 与微信数据解耦：不接票务/微信行情也能管库存、卖票自动扣减。
  */
 import { useState, useEffect } from 'react'
@@ -69,13 +70,14 @@ export function OwnedTickets() {
 
   const openAdd = () => {
     setEditing(null)
-    setForm(emptyForm(selectedAccount))
+    // 默认公共池（不填账号），需要时才指定账号
+    setForm(emptyForm(''))
     setModalOpen(true)
   }
   const openEdit = (t: OwnedTicket) => {
     setEditing(t)
     setForm({
-      account_id: t.account_id, template_name: t.template_name, day: t.day,
+      account_id: t.account_id || '', template_name: t.template_name || '', day: t.day,
       tier: t.tier, face_value: String(t.face_value || ''), section: t.section,
       row: t.row, cost_price: String(t.cost_price || ''), sale_price: String(t.sale_price || ''),
       qty: String(t.qty), item_id: t.item_id, note: t.note,
@@ -85,9 +87,6 @@ export function OwnedTickets() {
   const set = (k: keyof FormState, v: string) => setForm((f) => ({ ...f, [k]: v }))
 
   const save = async () => {
-    if (!form.account_id || !form.template_name.trim()) {
-      addToast({ type: 'error', message: '账号和模板必填' }); return
-    }
     if (!form.sale_price || Number(form.sale_price) <= 0) {
       addToast({ type: 'error', message: '对客售价必填且大于0' }); return
     }
@@ -150,7 +149,8 @@ export function OwnedTickets() {
             <Ticket className="w-5 h-5 text-emerald-500" /> 自有票库存
           </h1>
           <p className="text-sm text-slate-500 mt-1">
-            手上的现货优先报给客户；卖出后自动扣减库存，无需改微信数据。
+            手上的现货优先报给客户。这里是公共库存池，不绑账号；
+            哪个商品能卖哪几张，去「商品档案」里勾选。卖出后自动扣减。
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -175,8 +175,8 @@ export function OwnedTickets() {
         <table className="w-full text-sm">
           <thead className="bg-slate-50 dark:bg-slate-900/50">
             <tr className="text-left text-slate-500">
-              <th className="px-3 py-2.5">账号</th>
-              <th className="px-3 py-2.5">模板</th>
+              <th className="px-3 py-2.5">归属</th>
+              <th className="px-3 py-2.5">备注名</th>
               <th className="px-3 py-2.5">日期</th>
               <th className="px-3 py-2.5">票档</th>
               <th className="px-3 py-2.5">区域/排位</th>
@@ -194,8 +194,12 @@ export function OwnedTickets() {
               <tr><td colSpan={10} className="px-3 py-8 text-center text-slate-400">还没有自有票，点"添加票"开始</td></tr>
             ) : tickets.map((t) => (
               <tr key={t.id} className="border-t border-slate-100 dark:border-slate-700">
-                <td className="px-3 py-2.5 font-mono text-xs">{t.account_id}</td>
-                <td className="px-3 py-2.5">{t.template_name}</td>
+                <td className="px-3 py-2.5 text-xs">
+                  {t.account_id
+                    ? <span className="font-mono">{t.account_id}</span>
+                    : <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-600">公共池</span>}
+                </td>
+                <td className="px-3 py-2.5">{t.template_name || '—'}</td>
                 <td className="px-3 py-2.5">{t.day || '—'}</td>
                 <td className="px-3 py-2.5">{t.tier || '—'}</td>
                 <td className="px-3 py-2.5">{[t.section, t.row].filter(Boolean).join(' / ') || '—'}</td>
@@ -228,10 +232,20 @@ export function OwnedTickets() {
               <button onClick={() => setModalOpen(false)} className="modal-close">×</button>
             </div>
             <div className="modal-body grid grid-cols-2 gap-3">
-              <label className="block"><span className="text-xs text-slate-500">账号ID</span>
-                <input value={form.account_id} onChange={(e) => set('account_id', e.target.value)} className="mt-1 w-full px-2 py-1.5 text-sm rounded border border-slate-200 dark:border-slate-700 bg-transparent" /></label>
-              <label className="block"><span className="text-xs text-slate-500">模板/明星名</span>
-                <input value={form.template_name} onChange={(e) => set('template_name', e.target.value)} placeholder="如 容祖儿" className="mt-1 w-full px-2 py-1.5 text-sm rounded border border-slate-200 dark:border-slate-700 bg-transparent" /></label>
+              <label className="block"><span className="text-xs text-slate-500">归属账号（选填，留空=公共池）</span>
+                <div className="mt-1">
+                  <Select
+                    options={[
+                      { value: '', label: '公共池（所有账号共用）' },
+                      ...accounts.map((a) => ({ value: a.id, label: a.remark ? `${a.remark}（${a.id}）` : a.id })),
+                    ]}
+                    value={form.account_id}
+                    onChange={(v) => set('account_id', v)}
+                  />
+                </div>
+              </label>
+              <label className="block"><span className="text-xs text-slate-500">备注名（选填）</span>
+                <input value={form.template_name} onChange={(e) => set('template_name', e.target.value)} placeholder="如 容祖儿（只作备注，不参与匹配）" className="mt-1 w-full px-2 py-1.5 text-sm rounded border border-slate-200 dark:border-slate-700 bg-transparent" /></label>
               <label className="block"><span className="text-xs text-slate-500">日期（如 20号）</span>
                 <input value={form.day} onChange={(e) => set('day', e.target.value)} className="mt-1 w-full px-2 py-1.5 text-sm rounded border border-slate-200 dark:border-slate-700 bg-transparent" /></label>
               <label className="block"><span className="text-xs text-slate-500">票档（如 980票面）</span>

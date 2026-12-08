@@ -88,6 +88,7 @@ const PolicyKb = React.lazy(() => import('@/pages/policyKb/PolicyKb').then(m => 
 const FunnelBoard = React.lazy(() => import('@/pages/funnel/FunnelBoard').then(m => ({ default: m.FunnelBoard })))
 const AIPlaybook = React.lazy(() => import('@/pages/aiPlaybook/AIPlaybook').then(m => ({ default: m.AIPlaybook })))
 const AIGlobal = React.lazy(() => import('@/pages/aiGlobal/AIGlobal').then(m => ({ default: m.AIGlobal })))
+const ServiceConfig = React.lazy(() => import('@/pages/serviceConfig/ServiceConfig').then(m => ({ default: m.ServiceConfig })))
 const ItemProfiles = React.lazy(() => import('@/pages/itemProfiles/ItemProfiles').then(m => ({ default: m.ItemProfiles })))
 const RiskLogs = React.lazy(() => import('@/pages/admin/RiskLogs').then(m => ({ default: m.RiskLogs })))
 const AccountLoginLogs = React.lazy(() => import('@/pages/admin/AccountLoginLogs').then(m => ({ default: m.AccountLoginLogs })))
@@ -364,6 +365,10 @@ function App() {
             <Route path="owned-tickets" element={<OwnedTickets />} />
             <Route path="item-profiles" element={<ItemProfiles />} />
             <Route path="quote-templates" element={<QuoteTemplates />} />
+            {/* 客服配置：一个入口四个标签，内部直接复用下面几个页面组件。
+                老路径（/ai-global、/seat-rules…）全部保留，收藏夹和文档里的链接不会失效。 */}
+            <Route path="service-config" element={<ServiceConfig />} />
+            <Route path="service-config/:tab" element={<ServiceConfig />} />
             {/* 位置与话术规则（页面可配置，不写死在代码里） */}
             <Route path="seat-rules" element={<SeatRules />} />
             {/* 政策知识库（条款类问答） */}

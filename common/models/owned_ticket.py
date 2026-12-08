@@ -12,19 +12,28 @@ from common.db.base_class import Base, TimestampMixin
 
 
 class OwnedTicket(TimestampMixin, Base):
-    """自有票（库存）"""
+    """自有票（库存）
+
+    **公共池语义**：库存不属于某个闲鱼账号。多个账号只卖这几张票时，
+    只需在「商品档案」里勾选，不需要一张票一张票地绑账号。
+    account_id 留空 = 公共池（老数据仍可按账号区分，只做展示/兼容，不参与匹配）。
+    """
 
     __tablename__ = "xy_owned_tickets"
     __table_args__ = (
         Index("idx_owned_ticket_account", "account_id"),
-        Index("idx_owned_ticket_tpl", "account_id", "template_name"),
+        Index("idx_owned_ticket_item", "item_id"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True, comment="主键ID")
-    account_id: Mapped[str] = mapped_column(String(80), nullable=False, comment="所属闲鱼账号ID")
+    account_id: Mapped[str] = mapped_column(
+        String(80), nullable=True, default="", comment="所属闲鱼账号ID（空=公共池，所有账号可用）"
+    )
     owner_id: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, comment="归属用户ID")
 
-    template_name: Mapped[str] = mapped_column(String(120), nullable=False, comment="对应模板/明星名")
+    template_name: Mapped[str] = mapped_column(
+        String(120), nullable=False, default="", comment="备注名（选填，如 容祖儿；不再参与匹配）"
+    )
     day: Mapped[str] = mapped_column(String(40), default="", comment="演出日期（如 20号 / 11.28）")
     day_num: Mapped[int] = mapped_column(Integer, default=0, comment="日期数字（20）")
     tier: Mapped[str] = mapped_column(String(80), default="", comment="票档（如 980票面 / VIP）")

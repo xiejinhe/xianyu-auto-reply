@@ -92,6 +92,21 @@ const routeTitles: Record<string, string> = {
   '/product-monitor/order-fallback-accounts': '下单账号',
   '/product-monitor/collect-fallback-accounts': '采集账号',
   '/blacklist': '黑名单管理',
+  // 客服配置（一个入口四个标签）——不配这里页签标题会空着，顶部一直显示"仪表盘"
+  '/service-config': '客服配置',
+  '/service-config/voice': '客服配置 · 说话的底子',
+  '/service-config/script': '客服配置 · 报价话术',
+  '/service-config/policy': '客服配置 · 政策知识库',
+  '/service-config/account': '客服配置 · 账号微调',
+  // 老路径保留，收藏夹/文档里的链接照样能开
+  '/ai-global': 'AI 总控',
+  '/ai-playbook': 'AI 规则书',
+  '/seat-rules': '位置与话术规则',
+  '/quote-templates': '报价话术模板',
+  '/policy-kb': '政策知识库',
+  '/owned-tickets': '自有票库存',
+  '/item-profiles': '商品档案',
+  '/funnel': '成交漏斗',
 }
 
 const hiddenAliasPaths = new Set(['/shared-scan'])

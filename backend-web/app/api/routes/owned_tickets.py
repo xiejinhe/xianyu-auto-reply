@@ -36,8 +36,8 @@ def _day_num(day: str) -> int:
 def _data(t: OwnedTicket) -> dict:
     return {
         "id": t.id,
-        "account_id": t.account_id,
-        "template_name": t.template_name,
+        "account_id": t.account_id or "",
+        "template_name": t.template_name or "",
         "day": t.day or "",
         "day_num": t.day_num or 0,
         "tier": t.tier or "",
@@ -55,8 +55,9 @@ def _data(t: OwnedTicket) -> dict:
 
 
 class OwnedTicketRequest(BaseModel):
-    account_id: str = Field(min_length=1, max_length=80, description="所属闲鱼账号ID")
-    template_name: str = Field(min_length=1, max_length=120, description="模板/明星名")
+    # 自有票是公共池：账号和模板都可以不填，留空 = 所有账号共用
+    account_id: str = Field("", max_length=80, description="所属闲鱼账号ID（可空=公共池）")
+    template_name: str = Field("", max_length=120, description="备注名（选填，如 容祖儿）")
     day: str = ""
     tier: str = ""
     face_value: int = 0
@@ -78,13 +79,23 @@ class DeductRequest(BaseModel):
 @router.get("")
 async def list_owned_tickets(
     account_id: Optional[str] = None,
+    ids: Optional[str] = None,
     current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db_session),
 ):
-    """自有票列表，可按账号过滤"""
+    """自有票列表。
+
+    account_id: 按账号过滤（老数据用，公共池的票 account_id 为空，不会命中）
+    ids: 逗号分隔的票ID，商品档案页勾选回显用
+    """
     q = select(OwnedTicket).where(OwnedTicket.owner_id == current_user.id)
     if account_id:
         q = q.where(OwnedTicket.account_id == account_id)
+    if ids:
+        wanted = [int(x) for x in str(ids).split(",") if x.strip().isdigit()]
+        if not wanted:
+            return ApiResponse(success=True, data=[])
+        q = q.where(OwnedTicket.id.in_(wanted))
     q = q.order_by(OwnedTicket.id.desc())
     rows = (await db.execute(q)).scalars().all()
     return ApiResponse(success=True, data=[_data(t) for t in rows])
@@ -101,8 +112,8 @@ async def create_owned_ticket(
         return ApiResponse(success=False, message="对客售价必填")
     t = OwnedTicket(
         owner_id=current_user.id,
-        account_id=req.account_id.strip(),
-        template_name=req.template_name.strip(),
+        account_id=(req.account_id or "").strip(),
+        template_name=(req.template_name or "").strip(),
         day=(req.day or "").strip(),
         day_num=_day_num(req.day),
         tier=(req.tier or "").strip(),
@@ -136,7 +147,7 @@ async def update_owned_ticket(
     if not t:
         return ApiResponse(success=False, message="这张票不存在")
     for k, v in {
-        "account_id": req.account_id.strip(), "template_name": req.template_name.strip(),
+        "account_id": (req.account_id or "").strip(), "template_name": (req.template_name or "").strip(),
         "day": (req.day or "").strip(), "tier": (req.tier or "").strip(),
         "section": (req.section or "").strip(), "row": (req.row or "").strip(),
         "item_id": (req.item_id or "").strip(), "note": (req.note or "").strip(),

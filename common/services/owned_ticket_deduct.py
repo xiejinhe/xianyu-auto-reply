@@ -43,14 +43,43 @@ async def deduct_for_order(account_id: str, order_no: str, item_id: str) -> bool
                 logger.info(f"【{account_id}】订单 {order_no} 订单表已标记扣过，跳过")
                 return False
 
-            # 找匹配的自有票：同商品ID、有库存、未卖完；优先日期早的
-            t = (await s.execute(
-                select(OwnedTicket).where(
+            # 找匹配的自有票：优先用商品档案勾选的那几张（公共池），
+            # 档案没勾过才回落到「票上填了 item_id」的老逻辑。
+            from sqlalchemy import or_
+
+            try:
+                from common.services.item_profile_service import load_item_profile
+                prof = await load_item_profile(s, account_id, item_id)
+            except Exception:
+                prof = None
+            picked_ids: list[int] = []
+            for raw in (getattr(prof, "owned_ticket_ids", None) or []):
+                try:
+                    n = int(str(raw).strip())
+                except (TypeError, ValueError):
+                    continue
+                if n > 0:
+                    picked_ids.append(n)
+
+            cond = [
+                OwnedTicket.item_id == item_id,
+                OwnedTicket.status == "available",
+                OwnedTicket.qty > 0,
+            ]
+            if picked_ids:
+                cond[0] = OwnedTicket.id.in_(picked_ids)
+            else:
+                # 自有票是公共池（account_id 为空=所有账号共用），账号条件放宽：
+                # 本账号的票 OR 公共池的票，都算这个商品卖掉的。
+                cond.append(or_(
                     OwnedTicket.account_id == account_id,
-                    OwnedTicket.item_id == item_id,
-                    OwnedTicket.status == "available",
-                    OwnedTicket.qty > 0,
-                ).order_by(OwnedTicket.day_num.asc(), OwnedTicket.id.asc()).limit(1)
+                    OwnedTicket.account_id == "",
+                    OwnedTicket.account_id.is_(None),
+                ))
+
+            t = (await s.execute(
+                select(OwnedTicket).where(*cond)
+                .order_by(OwnedTicket.day_num.asc(), OwnedTicket.id.asc()).limit(1)
             )).scalars().first()
             if not t:
                 logger.info(f"【{account_id}】商品 {item_id} 没有匹配的自有票，跳过扣减")

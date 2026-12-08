@@ -2,7 +2,8 @@
 
 老板拍板口径：
 - 代拍：档案自带价目表，不查票务、不查自有票（由 item_profile_service 处理）。
-- 自有票：xy_owned_tickets 按 (account_id, item_id) 精确匹配，直接报 sale_price。
+- 自有票：**公共池，不绑账号**。档案 `owned_ticket_ids` 勾了哪几张就能报哪几张，
+  直接报 sale_price；没勾过的老档案回落到按 item_id 匹配（兼容）。
 - 群票：按档案绑定的票务模板查群。
 
 优先级：**自有票命中 > 群票 > 没有**。
@@ -28,6 +29,7 @@ ROUTE_CHOICES = (ROUTE_AUTO, ROUTE_GROUP_ONLY, ROUTE_OWNED_ONLY)
 FIELD_TICKET_TEMPLATE_ID = "ticket_template_id"
 FIELD_LEGACY_TEMPLATE_ID = "template_id"
 FIELD_QUOTE_ROUTE = "quote_route"
+FIELD_OWNED_TICKET_IDS = "owned_ticket_ids"
 
 _FACE_RE = re.compile(r"(?<!\d)(\d{3,4})(?!\d)")
 _DAY_RE = re.compile(r"(\d{1,2})\s*[号日]")
@@ -72,27 +74,60 @@ def _owned_row(row: Any) -> Dict[str, Any]:
     }
 
 
-async def load_owned_tickets(account_id: str, item_id: str = "") -> List[Dict[str, Any]]:
-    """按账号 + 商品ID精确读自有票库存。
+async def load_owned_tickets(
+    account_id: str,
+    item_id: str = "",
+    owned_ticket_ids: Optional[List[Any]] = None,
+) -> List[Dict[str, Any]]:
+    """读自有票库存。
 
-    只认 item_id：自有票是「这个商品手上有现货」的语义，不按模板名模糊套用。
-    另一个 Agent 在改 ticket_price_bridge._load_owned_tickets（按模板名、给票务带库存），
-    本函数独立在 common 层，供路由侧按商品精确匹配，两边互不覆盖。
+    自有票是**公共池**，不归某个账号所有：老板有好几个号只卖这几张票。
+    取票两条路，勾选优先：
+
+    1. `owned_ticket_ids`（商品档案里勾选的票）：按 ID 精确取，这是新主路径。
+       一张票只要被哪个商品档案勾上，那个商品就能报它，不关心是哪个账号在卖。
+    2. 没勾过（老档案 / 老数据）：按 `item_id` 取，兼容升级前的行为。
+       账号条件放宽为「公共池 OR 本账号」，老数据照样能用。
+    3. 两条都没有 → 空，回落群票。
+
+    想彻底不卖自有票的，把档案 `quote_route` 设成 group_only 即可。
     """
-    if not account_id or not item_id:
+    ids: List[int] = []
+    for raw in (owned_ticket_ids or []):
+        try:
+            n = int(str(raw).strip())
+        except (TypeError, ValueError):
+            continue
+        if n > 0:
+            ids.append(n)
+
+    if not ids and not item_id:
         return []
     try:
+        from sqlalchemy import or_
+
         from common.db.session import async_session_maker
         from common.models import OwnedTicket
 
+        cond = [
+            OwnedTicket.status != "sold",
+            OwnedTicket.qty > 0,
+        ]
+        if ids:
+            cond.append(OwnedTicket.id.in_(ids))
+        else:
+            # 账号条件放宽：空串/NULL = 公共池，任何账号都能报；老数据仍按自己的账号走
+            if account_id:
+                cond.append(or_(
+                    OwnedTicket.account_id == str(account_id),
+                    OwnedTicket.account_id == "",
+                    OwnedTicket.account_id.is_(None),
+                ))
+            cond.append(OwnedTicket.item_id == str(item_id))
+
         async with async_session_maker() as session:
             rows = (await session.execute(
-                select(OwnedTicket).where(
-                    OwnedTicket.account_id == str(account_id),
-                    OwnedTicket.item_id == str(item_id),
-                    OwnedTicket.status != "sold",
-                    OwnedTicket.qty > 0,
-                ).order_by(OwnedTicket.id)
+                select(OwnedTicket).where(*cond).order_by(OwnedTicket.id)
             )).scalars().all()
         return [_owned_row(r) for r in rows]
     except Exception as exc:  # 自有票读失败不能影响群票兜底
@@ -170,7 +205,9 @@ async def resolve_quote_route(
             "skip_owned": True,
         }
 
-    rows = await load_owned_tickets(account_id, item_id)
+    rows = await load_owned_tickets(
+        account_id, item_id, getattr(profile, FIELD_OWNED_TICKET_IDS, None)
+    )
     matched = match_owned_tickets(rows, question)
     if route == ROUTE_OWNED_ONLY:
         return {

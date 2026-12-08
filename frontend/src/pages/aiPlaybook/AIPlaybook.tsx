@@ -246,7 +246,7 @@ export function AIPlaybook() {
         </div>
         <div className="mt-1">
           票面常识、行为准则这些所有账号共用的规则，请到{' '}
-          <a href="/ai-global" className="font-semibold underline">AI 总控</a>{' '}
+          <a href="/service-config/voice" className="font-semibold underline">客服配置 · ① 说话的底子</a>{' '}
           里改一次；价格底线程序锁死，谁都改不了。
         </div>
       </div>

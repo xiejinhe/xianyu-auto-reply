@@ -8,7 +8,7 @@
 import { useState, useEffect, useMemo } from 'react'
 import {
   RefreshCw, Plus, Trash2, Save, Upload, Shield, Eye, X, FileDown, BookOpen,
-  Link2, Check, Search, Sparkles, Package, CheckCircle2,
+  Link2, Check, Search, Sparkles, Package, CheckCircle2, Ticket,
 } from 'lucide-react'
 import {
   listProfiles, itemOptions, getProfileById, saveProfile, deleteProfileById,
@@ -19,6 +19,7 @@ import {
 import { useUIStore } from '@/store/uiStore'
 import { ConfirmModal } from '@/components/common/ConfirmModal'
 import { getApiErrorMessage } from '@/utils/request'
+import { listOwnedTickets, type OwnedTicket } from '@/api/ownedTickets'
 
 const ROUNDS = ['一开', '二开', '三开']
 const SEATS = ['单机', '二连', '三连', '四连']
@@ -106,6 +107,8 @@ export function ItemProfiles() {
   const [profiles, setProfiles] = useState<ItemProfile[]>([])
   const [options, setOptions] = useState<ItemOption[]>([])
   const [templates, setTemplates] = useState<Array<{ id: string; name: string }>>([])
+  // 自有票公共池：这里只勾「这个商品能卖哪几张」，票本身在「自有票库存」页维护
+  const [ownedTickets, setOwnedTickets] = useState<OwnedTicket[]>([])
   const [search, setSearch] = useState('')
   const [filterType, setFilterType] = useState<'all' | 'paper' | 'daipai'>('all')
   const [selectedId, setSelectedId] = useState<number | null>(null)
@@ -137,13 +140,15 @@ export function ItemProfiles() {
   const load = async () => {
     setLoading(true)
     try {
-      const [profs, opts, tpls, perm] = await Promise.all([
-        listProfiles(), itemOptions(), templateOptions().catch(() => []), getPermission().catch(() => null),
+      const [profs, opts, tpls, perm, owned] = await Promise.all([
+        listProfiles(), itemOptions(), templateOptions().catch(() => []),
+        getPermission().catch(() => null), listOwnedTickets().catch(() => [] as OwnedTicket[]),
       ])
       setProfiles(profs)
       setOptions(opts)
       setTemplates(tpls)
       setPermInfo(perm)
+      setOwnedTickets(Array.isArray(owned) ? owned : [])
     } catch (e) {
       addToast({ type: 'error', message: getApiErrorMessage(e, '操作失败') })
     } finally {
@@ -187,6 +192,13 @@ export function ItemProfiles() {
   const setTicketTemplate = (value: string) => {
     setForm(prev => ({ ...prev, ticket_template_id: value, template_id: value }))
     setDirty(true)
+  }
+
+  /** 勾选/取消「这个商品能卖哪张自有票」。票本身不绑账号，只在这里勾。 */
+  const toggleOwnedTicket = (id: number) => {
+    const cur = form.owned_ticket_ids || []
+    const next = cur.includes(id) ? cur.filter(x => x !== id) : [...cur, id]
+    update('owned_ticket_ids', next)
   }
 
   const handleTargets = (targets: ProfileTarget[]) => {
@@ -722,6 +734,7 @@ export function ItemProfiles() {
                 </Card>
               </>
             ) : (
+              <>
               <Card title="票务模板与报价来源" icon={<Link2 className="w-4 h-4 text-blue-500" />}>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <Field label="报价来源" hint={QUOTE_ROUTES.find(r => r.value === (form.quote_route || 'auto'))?.desc}>
@@ -748,6 +761,53 @@ export function ItemProfiles() {
                   优先级：自有票命中 &gt; 群票 &gt; 没有。auto / group_only 下模板ID精确指定查哪场，不再靠商品标题猜艺人。
                 </p>
               </Card>
+
+              <Card title="可卖自有票" icon={<Ticket className="w-4 h-4 text-emerald-500" />}
+                extra={<span className="text-[11px] text-slate-400">
+                  只勾选，票在「自有票库存」页维护
+                </span>}>
+                <p className="text-[11px] text-slate-400">
+                  自有票是公共库存池，<b>不绑账号</b>：几个号卖同几张票，各自档案勾同一批即可。
+                  没勾过的老档案仍按商品ID匹配，不受影响。
+                </p>
+                {ownedTickets.length === 0 ? (
+                  <p className="text-xs text-slate-400 py-3">
+                    还没有自有票。先去「自有票库存」页把现货录进来，再回这里勾选。
+                  </p>
+                ) : (
+                  <div className="max-h-60 overflow-y-auto space-y-1 pr-1">
+                    {ownedTickets.map(t => {
+                      const checked = (form.owned_ticket_ids || []).includes(t.id)
+                      const dead = t.status === 'sold' || (t.qty || 0) <= 0
+                      return (
+                        <label key={t.id}
+                          className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 cursor-pointer text-xs ${
+                            checked
+                              ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50/70 dark:bg-emerald-900/20'
+                              : 'border-slate-200 dark:border-slate-700 hover:border-slate-300'
+                          } ${dead && !checked ? 'opacity-50' : ''}`}>
+                          <input type="checkbox" checked={checked} onChange={() => toggleOwnedTicket(t.id)} />
+                          <span className="flex-1 text-slate-700 dark:text-slate-200">
+                            {t.template_name ? `${t.template_name} · ` : ''}
+                            {t.day || '日期未填'} · {t.face_value ? `${t.face_value}票面` : (t.tier || '票档未填')}
+                            {t.section ? ` · ${t.section}` : ''}
+                          </span>
+                          <span className="text-emerald-600 font-medium">¥{t.sale_price}</span>
+                          <span className={`${dead ? 'text-red-500' : 'text-slate-400'}`}>
+                            {dead ? '已售完' : `剩${t.qty}张`}
+                          </span>
+                        </label>
+                      )
+                    })}
+                  </div>
+                )}
+                {(form.owned_ticket_ids || []).length > 0 && (
+                  <p className="text-[11px] text-emerald-600">
+                    已勾 {(form.owned_ticket_ids || []).length} 张：客户问到对应日期+票面时直接报这里的售价。
+                  </p>
+                )}
+              </Card>
+              </>
             )}
 
             {/* 保存栏 */}

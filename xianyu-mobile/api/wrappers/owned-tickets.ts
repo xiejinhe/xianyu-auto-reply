@@ -19,8 +19,9 @@ export interface OwnedTicket {
 }
 
 export interface OwnedTicketInput {
-  account_id: string;
-  template_name: string;
+  // 公共池：账号和模板都可留空
+  account_id?: string;
+  template_name?: string;
   day: string;
   tier: string;
   face_value: number;
