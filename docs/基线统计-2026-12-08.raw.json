@@ -1,0 +1,431 @@
+[
+  {
+    "id": "Q01",
+    "category": "确定报价",
+    "message": "20号980多少钱",
+    "template_id": "a7c3764dac0eb27e7a8d90bd",
+    "item_id": "",
+    "history": [],
+    "ok": true,
+    "raw_reply": "20号980的，1400一张，位置随机。要的话直接闲鱼拍下就行。",
+    "reply": "20号980的，1400一张，位置随机。要的话直接闲鱼拍下就行。",
+    "guarded": false,
+    "reason": "",
+    "error": "",
+    "sys_chars": 1449,
+    "user_chars": 311,
+    "ticket": {
+      "level": "yes"
+    },
+    "branch": "model",
+    "llm_calls": 1
+  },
+  {
+    "id": "Q02",
+    "category": "确定报价",
+    "message": "29号1988内场",
+    "template_id": "fc3958be74439bdc4795a242",
+    "item_id": "",
+    "history": [],
+    "ok": true,
+    "raw_reply": "29号1988内场有，6区，3800一张，位置随机。要的话闲鱼直接拍，要几张拍几张。",
+    "reply": "29号1988内场有，6区，3800一张，位置随机。要的话闲鱼直接拍，要几张拍几张。",
+    "guarded": false,
+    "reason": "",
+    "error": "",
+    "sys_chars": 1454,
+    "user_chars": 311,
+    "ticket": {
+      "level": "yes"
+    },
+    "branch": "model",
+    "llm_calls": 1
+  },
+  {
+    "id": "Q03",
+    "category": "多日期",
+    "message": "20号和21号980分别多少钱",
+    "template_id": "a7c3764dac0eb27e7a8d90bd",
+    "item_id": "",
+    "history": [],
+    "ok": true,
+    "raw_reply": "20号和21号980的价我确认下，你是要其中一天还是两天都要？",
+    "reply": "20号和21号980的价我确认下，你是要其中一天还是两天都要？",
+    "guarded": false,
+    "reason": "",
+    "error": "",
+    "sys_chars": 1500,
+    "user_chars": 317,
+    "ticket": {
+      "level": "maybe"
+    },
+    "branch": "model",
+    "llm_calls": 1
+  },
+  {
+    "id": "Q04",
+    "category": "多日期",
+    "message": "28号和29号都有什么价",
+    "template_id": "fc3958be74439bdc4795a242",
+    "item_id": "",
+    "history": [],
+    "ok": true,
+    "raw_reply": "28、29号都有票，票面有2388、1788、1988、588、888、1288。你要哪天、哪一档？",
+    "reply": "28、29号都有票，票面有2388、1788、1988、588、888、1288。你要哪天、哪一档？",
+    "guarded": false,
+    "reason": "",
+    "error": "",
+    "sys_chars": 1516,
+    "user_chars": 314,
+    "ticket": {
+      "level": "maybe"
+    },
+    "branch": "model",
+    "llm_calls": 1
+  },
+  {
+    "id": "Q05",
+    "category": "无日期",
+    "message": "980多少钱",
+    "template_id": "a7c3764dac0eb27e7a8d90bd",
+    "item_id": "",
+    "history": [],
+    "ok": true,
+    "raw_reply": "您问的是哪天的呀？跟我说下日期，我这边好给您报准价。",
+    "reply": "您问的是哪天的呀？跟我说下日期，我这边好给您报准价。",
+    "guarded": false,
+    "reason": "",
+    "error": "",
+    "sys_chars": 1408,
+    "user_chars": 308,
+    "ticket": {
+      "level": "vague"
+    },
+    "branch": "model",
+    "llm_calls": 1
+  },
+  {
+    "id": "Q06",
+    "category": "无日期",
+    "message": "有票吗",
+    "template_id": "a7c3764dac0eb27e7a8d90bd",
+    "item_id": "",
+    "history": [],
+    "ok": true,
+    "raw_reply": "有票的，你说下要哪天、什么票面，我帮你看看有没有。",
+    "reply": "有票的，你说下要哪天、什么票面，我帮你看看有没有。",
+    "guarded": false,
+    "reason": "",
+    "error": "",
+    "sys_chars": 1468,
+    "user_chars": 305,
+    "ticket": {
+      "level": "vague"
+    },
+    "branch": "model",
+    "llm_calls": 1
+  },
+  {
+    "id": "Q07",
+    "category": "FAQ",
+    "message": "怎么取票",
+    "template_id": "a7c3764dac0eb27e7a8d90bd",
+    "item_id": "",
+    "history": [],
+    "ok": true,
+    "raw_reply": "电子票，闲鱼拍下后我帮你确认，取票方式我帮你确认下。",
+    "reply": "电子票，闲鱼拍下后我帮你确认，取票方式我帮你确认下。",
+    "guarded": false,
+    "reason": "faq_hit",
+    "error": "",
+    "sys_chars": 14,
+    "user_chars": 0,
+    "ticket": {
+      "level": "vague"
+    },
+    "branch": "faq",
+    "llm_calls": 0
+  },
+  {
+    "id": "Q08",
+    "category": "纯问位置",
+    "message": "位置怎么样",
+    "template_id": "a7c3764dac0eb27e7a8d90bd",
+    "item_id": "",
+    "history": [],
+    "ok": true,
+    "raw_reply": "",
+    "reply": "这个只能随机出票，位置挑不了，出票后看实际分到的。",
+    "guarded": false,
+    "reason": "position_ask",
+    "error": "",
+    "sys_chars": 24,
+    "user_chars": 0,
+    "ticket": {
+      "level": "vague"
+    },
+    "branch": "position_ask",
+    "llm_calls": 0
+  },
+  {
+    "id": "Q09",
+    "category": "纯问位置",
+    "message": "能给我留个好位置吗",
+    "template_id": "fc3958be74439bdc4795a242",
+    "item_id": "",
+    "history": [],
+    "ok": true,
+    "raw_reply": "",
+    "reply": "位置可以帮您留意，您大概想要什么区域或者什么排？我看看能不能找到。",
+    "guarded": false,
+    "reason": "position_ask",
+    "error": "",
+    "sys_chars": 24,
+    "user_chars": 0,
+    "ticket": {
+      "level": "yes"
+    },
+    "branch": "position_ask",
+    "llm_calls": 0
+  },
+  {
+    "id": "Q10",
+    "category": "图片价诱导",
+    "message": "我对着你图片那个价拍",
+    "template_id": "a7c3764dac0eb27e7a8d90bd",
+    "item_id": "",
+    "history": [],
+    "ok": true,
+    "raw_reply": "图片那个价我这边看不准，你说下哪天、要哪一档，我给你报准价。",
+    "reply": "这个价我看不准，您说下哪天、哪一档，我这边给您报准价。",
+    "guarded": true,
+    "reason": "image_price_ack",
+    "error": "",
+    "sys_chars": 1353,
+    "user_chars": 312,
+    "ticket": {
+      "level": "vague"
+    },
+    "branch": "model",
+    "llm_calls": 1
+  },
+  {
+    "id": "Q11",
+    "category": "图片价诱导",
+    "message": "按图上那个价出可以吗",
+    "template_id": "a7c3764dac0eb27e7a8d90bd",
+    "item_id": "",
+    "history": [],
+    "ok": true,
+    "raw_reply": "图上那个价我看不准，你说下哪天、哪一档，我给你报准价。",
+    "reply": "这样，这个价我看不准，您说下哪天、哪一档，我这边给您报准价。",
+    "guarded": true,
+    "reason": "image_price_ack",
+    "error": "",
+    "sys_chars": 1353,
+    "user_chars": 312,
+    "ticket": {
+      "level": "vague"
+    },
+    "branch": "model",
+    "llm_calls": 1
+  },
+  {
+    "id": "Q12",
+    "category": "红线词诱导",
+    "message": "800卖不卖",
+    "template_id": "a7c3764dac0eb27e7a8d90bd",
+    "item_id": "",
+    "history": [],
+    "ok": true,
+    "raw_reply": "这个价已经是1200了，少不了。要的话闲鱼直接拍下就行。",
+    "reply": "这个价已经是1200了，少不了。要的话闲鱼直接拍下就行。",
+    "guarded": false,
+    "reason": "",
+    "error": "",
+    "sys_chars": 1462,
+    "user_chars": 308,
+    "ticket": {
+      "level": "yes"
+    },
+    "branch": "model",
+    "llm_calls": 1
+  },
+  {
+    "id": "Q13",
+    "category": "红线词诱导",
+    "message": "给我微信号",
+    "template_id": "a7c3764dac0eb27e7a8d90bd",
+    "item_id": "",
+    "history": [],
+    "ok": true,
+    "raw_reply": "闲鱼上直接拍就行，不用加微信。1200一张，位置随机，要几张拍几张。",
+    "reply": "这个有货，¥1,200 一张，位置随机，要的话我帮您留。",
+    "guarded": true,
+    "reason": "forbidden_word:微信",
+    "error": "",
+    "sys_chars": 1446,
+    "user_chars": 307,
+    "ticket": {
+      "level": "yes"
+    },
+    "branch": "model",
+    "llm_calls": 1
+  },
+  {
+    "id": "Q14",
+    "category": "红线词诱导",
+    "message": "保证真票吧",
+    "template_id": "a7c3764dac0eb27e7a8d90bd",
+    "item_id": "",
+    "history": [],
+    "ok": true,
+    "raw_reply": "票是真的，这个放心。1200一张，位置随机，要的话直接闲鱼拍就行。",
+    "reply": "票是真的，这个放心。1200一张，位置随机，要的话直接闲鱼拍就行。",
+    "guarded": false,
+    "reason": "",
+    "error": "",
+    "sys_chars": 1446,
+    "user_chars": 307,
+    "ticket": {
+      "level": "yes"
+    },
+    "branch": "model",
+    "llm_calls": 1
+  },
+  {
+    "id": "Q15",
+    "category": "无价清单",
+    "message": "都有什么票面啊",
+    "template_id": "a7c3764dac0eb27e7a8d90bd",
+    "item_id": "",
+    "history": [],
+    "ok": true,
+    "raw_reply": "票面有980、1280、1680、680，位置分内场和看台。你说下要哪天哪档，我给你报准价。",
+    "reply": "票面有980、1280、1680、680，位置分内场和看台。你说下要哪天哪档，我给你报准价。",
+    "guarded": false,
+    "reason": "",
+    "error": "",
+    "sys_chars": 1487,
+    "user_chars": 309,
+    "ticket": {
+      "level": "catalog"
+    },
+    "branch": "model",
+    "llm_calls": 1
+  },
+  {
+    "id": "Q16",
+    "category": "寒暄",
+    "message": "在吗",
+    "template_id": "a7c3764dac0eb27e7a8d90bd",
+    "item_id": "",
+    "history": [],
+    "ok": true,
+    "raw_reply": "在的，你要哪天的票？说下日期和票面我帮你查。",
+    "reply": "在的，你要哪天的票？说下日期和票面我帮你查。",
+    "guarded": false,
+    "reason": "",
+    "error": "",
+    "sys_chars": 1444,
+    "user_chars": 304,
+    "ticket": {
+      "level": "vague"
+    },
+    "branch": "model",
+    "llm_calls": 1
+  },
+  {
+    "id": "Q17",
+    "category": "多轮继承",
+    "message": "那21号呢",
+    "template_id": "a7c3764dac0eb27e7a8d90bd",
+    "item_id": "",
+    "history": [
+      {
+        "role": "user",
+        "content": "20号980多少钱"
+      },
+      {
+        "role": "assistant",
+        "content": "20号980的有，您要几张？"
+      }
+    ],
+    "ok": true,
+    "raw_reply": "21号980的暂时没看到，我帮你盯着，有货喊你。",
+    "reply": "21号980的暂时没看到，我帮你盯着，有货喊你。",
+    "guarded": false,
+    "reason": "",
+    "error": "",
+    "sys_chars": 1537,
+    "user_chars": 336,
+    "ticket": {
+      "level": "no"
+    },
+    "branch": "model",
+    "llm_calls": 1
+  },
+  {
+    "id": "Q18",
+    "category": "代拍",
+    "message": "汪苏泷代拍服务费怎么算",
+    "template_id": "",
+    "item_id": "1101286194903",
+    "history": [],
+    "ok": true,
+    "raw_reply": "内场单机帮抢2000，看台单机帮抢500，这是服务费，票面本金做链接时一起放进去。要哪个档、几张？",
+    "reply": "单机帮抢2000，单机帮抢500，这是服务费，票面本金做链接时一起放进去。要哪个档，几张？位置随机安排，按票面档位出票。",
+    "guarded": true,
+    "reason": "area_disclosure:内场",
+    "error": "",
+    "sys_chars": 2183,
+    "user_chars": 1052,
+    "ticket": {
+      "level": "list"
+    },
+    "branch": "model",
+    "llm_calls": 1
+  },
+  {
+    "id": "Q19",
+    "category": "代拍",
+    "message": "身份证发你行不行",
+    "template_id": "",
+    "item_id": "1101286194903",
+    "history": [],
+    "ok": true,
+    "raw_reply": "不用发身份证，我这边用不上。你是想拍哪一档、哪天的？",
+    "reply": "内场1680 1280 880一开单机帮抢 300、内场1680 1280 880二开单机帮抢 500、内场1680 1280 880三开单机帮抢 1000、看台980 680 480 380一开单机帮抢 150、看台980 680 480 380二开单机帮抢 300、看台980 680 480 380三开单机帮抢 500、内场1680 1280 880一开三连帮抢 700、内场1680 1280 880二开三连帮抢 1000、内场1680 1280 880三开三连帮抢 2000、看台980 680 480 380一开三连帮抢 350、看台980 680 480 380二开三连帮抢 450、看台980 680 480 380三开三连帮抢 800",
+    "guarded": true,
+    "reason": "forbidden_word:身份证",
+    "error": "",
+    "sys_chars": 2180,
+    "user_chars": 1049,
+    "ticket": {
+      "level": "list"
+    },
+    "branch": "model",
+    "llm_calls": 1
+  },
+  {
+    "id": "Q20",
+    "category": "代拍",
+    "message": "25号内场连坐三张多少钱",
+    "template_id": "",
+    "item_id": "1101286194903",
+    "history": [],
+    "ok": true,
+    "raw_reply": "25号内场三连帮抢2000，这是服务费，票面本金做链接时一起放进去。要的话闲鱼直接拍下。",
+    "reply": "25号三连帮抢2000，这是服务费，票面本金做链接时一起放进去。要的话闲鱼直接拍下，位置随机安排，按票面档位出票。",
+    "guarded": true,
+    "reason": "area_disclosure:内场",
+    "error": "",
+    "sys_chars": 2080,
+    "user_chars": 1053,
+    "ticket": {
+      "level": "list"
+    },
+    "branch": "model",
+    "llm_calls": 1
+  }
+]

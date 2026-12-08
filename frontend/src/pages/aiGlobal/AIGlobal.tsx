@@ -5,13 +5,15 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   Bot, Check, FileText, FlaskConical, KeyRound, Loader2, RotateCcw, Save, Send, ShieldAlert,
-  Sparkles, Trash2, Upload,
+  Sparkles, Trash2, Upload, UsersRound,
 } from 'lucide-react'
 import {
   approvePendingConfirm, chatGlobalRules, getGlobalAI, listCookieOptions, listGlobalModels,
-  listPendingConfirm, previewAIReply, rejectPendingConfirm, saveGlobalAI, uploadGlobalRules,
+  listPendingConfirm, previewAIReply, rejectPendingConfirm, saveGlobalAI, syncPlaybookToAll,
+  uploadGlobalRules,
   type CookieOption, type GlobalAIConfig, type PendingConfirm, type PreviewResult,
 } from '@/api/aiGlobal'
+import { ConfirmModal } from '@/components/common/ConfirmModal'
 import { useUIStore } from '@/store/uiStore'
 
 const PROVIDERS = [
@@ -78,6 +80,8 @@ export function AIGlobal() {
   const [models, setModels] = useState<string[]>([])
   const [saving, setSaving] = useState(false)
   const [uploading, setUploading] = useState(false)
+  const [syncConfirmOpen, setSyncConfirmOpen] = useState(false)
+  const [syncing, setSyncing] = useState(false)
   const [turns, setTurns] = useState<Turn[]>([])
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
@@ -208,6 +212,23 @@ export function AIGlobal() {
       addToast({ type: 'error', message: err?.message || '保存失败' })
     } finally {
       setSaving(false)
+    }
+  }
+
+  const handleSyncAll = async () => {
+    setSyncing(true)
+    try {
+      const res = await syncPlaybookToAll()
+      setSyncConfirmOpen(false)
+      const failed = res.failed_count ? `，失败 ${res.failed_count} 个` : ''
+      addToast({
+        type: res.failed_count ? 'warning' : 'success',
+        message: `已同步 ${res.followed} 个账号${failed}`,
+      })
+    } catch (err: any) {
+      addToast({ type: 'error', message: err?.message || '同步失败' })
+    } finally {
+      setSyncing(false)
     }
   }
 
@@ -408,13 +429,24 @@ export function AIGlobal() {
       </section>
 
       <section className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/40 p-5 space-y-3">
-        <div className="flex items-center gap-2">
-          <Bot className="w-4 h-4 text-emerald-500" />
-          <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">主规则书 · 所有账号默认继承</h3>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Bot className="w-4 h-4 text-emerald-500" />
+            <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">主规则书 · 所有账号默认继承</h3>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSyncConfirmOpen(true)}
+            disabled={syncing}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 dark:border-rose-800 px-3 py-1.5 text-xs font-medium text-rose-600 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/30 disabled:opacity-50"
+          >
+            {syncing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <UsersRound className="w-3.5 h-3.5" />}
+            同步到所有账号
+          </button>
         </div>
         <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
           它是谁、怎么说话、行为准则，全在这一份定。账号那边看到的规则书只是「和这里不一样的那几条」微调，不改就完全跟你一样。
-          改完记得点上面的「保存全局配置」。
+          改完记得点上面的「保存全局配置」。想让所有账号立刻丢掉微调、完全跟随这本主规则书，用右上的「同步到所有账号」。
         </p>
         {playbook && catalog ? (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
@@ -722,6 +754,18 @@ export function AIGlobal() {
           </button>
         </div>
       </section>
+
+      <ConfirmModal
+        isOpen={syncConfirmOpen}
+        title="同步到所有账号？"
+        message="会清空所有账号的个性化微调，全部改为跟随总控主规则书。操作不可撤销，微调内容可提前从各账号规则书页面导出；确认继续吗？"
+        confirmText="确认同步"
+        cancelText="再想想"
+        type="danger"
+        loading={syncing}
+        onConfirm={handleSyncAll}
+        onCancel={() => setSyncConfirmOpen(false)}
+      />
     </div>
   )
 }

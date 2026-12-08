@@ -11,10 +11,12 @@ from typing import Any, Dict, Optional
 import httpx
 from fastapi import APIRouter, Depends, File, UploadFile
 from pydantic import BaseModel
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api import deps
 from common.models.user import User
+from common.models.xy_account import XYAccount
 from common.schemas.common import ApiResponse
 from common.services.ai_playbook import (
     DEFAULT_BANNED_WORDS,
@@ -189,6 +191,70 @@ async def save_global_ai(
         values[GLOBAL_AI_CONFIRM_MIN_TOTAL] = str(int(payload.confirm_min_total))
     await set_global_ai_values(session, values)
     return ApiResponse(success=True, message="全局配置已保存，所有账号下一轮就生效")
+
+
+@router.post("/sync-to-all")
+async def sync_playbook_to_all_accounts(
+    _: User = Depends(deps.get_current_admin_user),
+    session: AsyncSession = Depends(deps.get_db_session),
+):
+    """一键清空所有账号的规则书微调，全部改为跟随总控。
+
+    每个账号单独提交：一个写失败不影响其它账号。
+    老账号只有 ai_playbook 时，_override_of 会回退读它，所以必须显式写入
+    ai_playbook_override: {} 并移除旧字段，才会真正跟随总控。
+    """
+    accounts = (await session.execute(select(XYAccount))).scalars().all()
+    changed: list[dict[str, Any]] = []
+    unchanged: list[dict[str, Any]] = []
+    failed: list[dict[str, Any]] = []
+
+    for account in accounts:
+        info = {
+            "id": account.account_id,
+            "name": str(account.display_name or account.remark or ""),
+        }
+        settings = dict((account.metadata_json or {}).get("ai_reply_settings") or {})
+        has_override_key = "ai_playbook_override" in settings
+        override = settings.get("ai_playbook_override")
+        legacy = settings.get("ai_playbook")
+
+        # 已经显式存了空 override、也没有老字段 = 本来就在跟随总控，不算改动
+        if has_override_key and not override and not legacy:
+            unchanged.append(info)
+            continue
+
+        metadata = dict(account.metadata_json or {})
+        settings["ai_playbook_override"] = {}
+        settings.pop("ai_playbook", None)
+        metadata["ai_reply_settings"] = settings
+        account.metadata_json = metadata
+        try:
+            session.add(account)
+            await session.commit()
+        except Exception as exc:
+            await session.rollback()
+            failed.append({**info, "error": str(exc)[:300]})
+            continue
+        changed.append(info)
+
+    followed = len(changed) + len(unchanged)
+    return ApiResponse(
+        success=True,
+        message=(
+            f"已同步 {followed} 个账号（本次修改 {len(changed)} 个，失败 {len(failed)} 个）"
+        ),
+        data={
+            "total": len(accounts),
+            "followed": followed,
+            "changed_count": len(changed),
+            "unchanged_count": len(unchanged),
+            "failed_count": len(failed),
+            "accounts": changed + unchanged,
+            "changed_accounts": changed,
+            "failed": failed,
+        },
+    )
 
 
 @router.post("/upload-rules")

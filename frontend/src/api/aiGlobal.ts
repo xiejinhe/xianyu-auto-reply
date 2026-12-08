@@ -33,6 +33,24 @@ interface ApiResult<T> {
   data?: T
 }
 
+export interface SyncToAllResult {
+  total: number
+  followed: number
+  changed_count: number
+  unchanged_count: number
+  failed_count: number
+  accounts: Array<{ id: string; name: string }>
+  changed_accounts: Array<{ id: string; name: string }>
+  failed: Array<{ id: string; name: string; error: string }>
+}
+
+/** 一键清空所有账号的规则书微调，全部跟随总控 */
+export async function syncPlaybookToAll(): Promise<SyncToAllResult> {
+  const r = await post<ApiResult<SyncToAllResult>>(`${PREFIX}/sync-to-all`, {})
+  if (!r.success || !r.data) throw new Error(r.message || '同步失败')
+  return r.data
+}
+
 export async function getGlobalAI(): Promise<GlobalAIConfig> {
   const r = await get<ApiResult<GlobalAIConfig>>(PREFIX)
   if (!r.success || !r.data) throw new Error(r.message || '读取全局 AI 配置失败')
