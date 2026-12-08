@@ -2,9 +2,11 @@
 
 > 交接时间：2026-12-03 14:45
 > 交接原因：换 WorkBuddy 账号，新账号没有旧的会话记忆
-> 接手顺序：先读本文 → 再读 `.workbuddy/memory/MEMORY.md` → 需要细节再看 `.workbuddy/memory/2026-12-03.md`
+> 接手顺序：先读本文 → 再读 `.workbuddy/memory/MEMORY.md` → 需要细节再看 `.workbuddy/memory/2026-12-08.md`
 
-> **⚠️ 2026-12-07 更新（最新，以此为准）**：新增「沙盒试聊」——AI 总控页最下面，填账号ID、自己当客户打字，AI 走真实链路（票务报价 → 提示词 → 模型 → 闸门）回话，但**不发消息不写库**。已提交 `9b7621a`（tag `ai-preview-sandbox-20261207`，改前 `rollback-20261207-before-preview`）。
+> **⚠️ 2026-12-08 更新（最新，以此为准）**：硬编码整改已提交 `a01f40e`（tag `hardcode-fix-20261208`，改前 `rollback-20261208-before-hardcode-fix`）。VIP/SVIP 从 `area_words` 剔除并做存量迁移（问「VIP多少钱」不再误报区域）；提示词/默认规则书/问价台常量/代拍成功率里的明星名与硬编码话术全部清掉；问价台透传 `seatRules`。全量回归绿（闲鱼 seat 28/28 + ai 15/15 + 契约 6/6；票务 27/27 + 契约）。**待老板决策**：`websocket/.env:41` 的 `TICKET_BRIDGE_TEMPLATE_NAME=蔡徐坤` 要不要清空（backend-web 不读 .env，问价台兜底为空，两边行为不一致）。另产出 `docs/客服Agent与Workflow路线分析-2026-12-08.md`：当前是 workflow 不是 Agent，建议保持骨架 + 最多一轮受限只读工具调用。细节见 `.workbuddy/memory/2026-12-08.md`。
+
+> **⚠️ 2026-12-07 更新**：新增「沙盒试聊」——AI 总控页最下面，填账号ID、自己当客户打字，AI 走真实链路（票务报价 → 提示词 → 模型 → 闸门）回话，但**不发消息不写库**。已提交 `9b7621a`（tag `ai-preview-sandbox-20261207`，改前 `rollback-20261207-before-preview`）。
 > 今天开机后 MySQL/Mongo/4000/8089/8090/9000 全部没起；**Mongo 必须用 `--dbpath D:\develop\Code\wx-cli-ticket\data\db`**，用 `D:\develop\MongoDB\mongod.cfg` 会得到空库（模板 0 个、AI 拿不到价）。
 > 细节、验收记录、恢复顺序见 `.workbuddy/memory/2026-12-07.md`。
 
