@@ -155,6 +155,38 @@ def detect_position_ask(message: str, rules: Any = None) -> bool:
     return True
 
 
+# ==================== 客户追问上一轮票面清单的逐档售价 ====================
+# 客户问「都有什么票面」→ AI 列清单 → 客户问「分别是多少钱」时，票务 /api/ask
+# 看到多个票面会返回 maybe「先确认一下」，AI 手里没有报价只能含糊。
+# 这里把「指代上一轮清单」的问句单独识别出来，逐档查价、逐档汇总，价格仍全部来自票务。
+_FACE_FOLLOWUP_RE = re.compile(
+    r"(?:分别|各自|逐个|逐档|每档|每一档|各档|各个|各是|都是|都|均)"
+    r".{0,8}(?:多少钱|什么价|什么价位|价格|报价|几块|几块钱)"
+    r"|(?:多少钱|什么价|价格|报价|几块)"
+    r".{0,6}(?:分别|各自|逐档|每档|每一档|各档|各个|都是|都)"
+)
+
+
+def _flag_from_rules(rules: Any, key: str, default: bool = True) -> bool:
+    """读 seat_rules.guards 里的单个开关，缺省/读不到按 default。"""
+    cfg = _seat_rules(rules)
+    guards = cfg.get("guards") if isinstance(cfg.get("guards"), dict) else {}
+    raw = guards.get(key, default)
+    if isinstance(raw, str):
+        return raw.strip().lower() not in ("0", "false", "no", "off", "否", "关", "关闭")
+    return bool(raw) if isinstance(raw, (int, float)) else default
+
+
+def detect_face_price_question(message: str, rules: Any = None) -> bool:
+    """客户是不是在问「上一轮那些票面分别多少钱」（指代清单，不是新报价）。
+
+    开关：guards.face_price_breakdown，默认开；关掉后回到旧的 maybe/清单路径。
+    """
+    if not _flag_from_rules(rules, "face_price_breakdown", True):
+        return False
+    return bool(_FACE_FOLLOWUP_RE.search(str(message or "")))
+
+
 class AIReplyEngine:
     """AI回复引擎
     
@@ -433,6 +465,16 @@ class AIReplyEngine:
         if ticket_quote is not None:
             parts.append(self.TICKET_REASONING_DEMO)
             parts.append(self.build_ticket_quote_block(ticket_quote, question))
+            # 逐档报价汇总：模型最容易把清单追问答成「帮你确认下」，这里写死口径。
+            # 价格数字只来自【本次报价】的参考话术，AI 不得新增、删档或改数。
+            if ticket_quote.get("_face_price_breakdown"):
+                parts.append(
+                    "【逐档报价（最高优先级）】客户问的是上一轮票面清单里每档的售价。"
+                    "【本次报价】的参考话术已经逐档列出票价：每个档位都要按原数字报出来，"
+                    "没票的档位如实说暂时没看到。"
+                    "禁止用「帮你确认下」「稍等」「回头看」这类含糊话代替报价，"
+                    "禁止少报任何一档，禁止自己改数字。"
+                )
             # 多日期/多票面冲突：票务已经正确返回 maybe，但模型会把「20号和21号」
             # 听成「两张」。这里把「冲突的是筛选条件、不是张数」写死进提示词。
             # 开关 guards.slot_conflict_clarify=false 时返回空串，回到旧路径。
@@ -496,6 +538,17 @@ class AIReplyEngine:
                 ticket_quote.get("reply") or ticket_quote.get("answer") or ""
             ).strip()
             return (fallback or "这个我帮你确认下，稍等我回你"), False, reason
+
+        # 逐档汇总闸：客户问「分别是多少钱」，票务已经逐档查到价并汇总成
+        # _face_price_breakdown。AI 再用「帮你确认下 / 稍等」糊弄过去就直接回退汇总原文，
+        # 绝不能让客户拿着清单却拿不到任何一档的售价。
+        if (
+            _guards["face_price_breakdown"]
+            and ticket_quote.get("_face_price_breakdown")
+            and str(ticket_quote.get("level") or "") in ("yes", "list")
+            and not re.search(r"(?:[¥￥]\s*\d|\d+\s*(?:元|块))", text)
+        ):
+            return _reject("face_price_breakdown_vague")
 
         # 客户拿商品图片/页面标价当报价：AI 不许顺着说「按图片那个价」。
         # 商品标价和本次群内报价可能不一样，认了就会扯皮；回退到票务原文。
@@ -661,7 +714,7 @@ class AIReplyEngine:
         for key in (
             "price", "seat_promise", "area_disclosure",
             "image_price", "invented_day", "banned_words",
-            "slot_conflict_clarify",
+            "slot_conflict_clarify", "face_price_breakdown",
         ):
             raw = guards.get(key, True)
             if isinstance(raw, str):
@@ -1101,14 +1154,11 @@ class AIReplyEngine:
 
         2026-12 沙盒核实的字段：``intent.showDays``、``intent.faces``、``intent.tiers``，
         事件里还有 ``event.facts.dates`` / ``event.facts.faces``（camelCase 也兼容）。
-        没有 needClarify 这种字段，别猜。只有 level=maybe（或 stats.level=maybe）
-        才算冲突：level=list 的「20号有好几档」是在罗列，不是筛选条件打架。
+        没有 needClarify 这种字段，别猜。判定只看槽位是否多值：level=list 也可能
+        是客户一口气报了多个日期/票面（旧版票务会误判成单档报价），不能因
+        level 不是 maybe 就把冲突信号丢掉。
         """
         if not isinstance(ticket_quote, dict):
-            return ""
-        level = str(ticket_quote.get("level") or "").strip().lower()
-        stats = ticket_quote.get("stats") if isinstance(ticket_quote.get("stats"), dict) else {}
-        if level != "maybe" and str(stats.get("level") or "").strip().lower() != "maybe":
             return ""
         intent = (
             ticket_quote.get("intent") if isinstance(ticket_quote.get("intent"), dict) else {}
@@ -1158,11 +1208,10 @@ class AIReplyEngine:
                 return ""
             conflict = self.ticket_slot_conflict(ticket_quote)
             slot_conflict = str((slots or {}).get("slot_conflict") or "")
-            # 老票务没有 intent 字段时，拿本轮槽位兜底；仍要求 level=maybe
+            # 老票务没有 intent 字段时，拿本轮槽位兜底；多值即算冲突，
+            # 不再硬性要求 level=maybe（list/yes 里也藏着误合并的多槽位）。
             if not conflict and slot_conflict:
-                level = str((ticket_quote or {}).get("level") or "").strip().lower()
-                if level == "maybe":
-                    conflict = slot_conflict
+                conflict = slot_conflict
             if not conflict:
                 return ""
 
@@ -1186,7 +1235,7 @@ class AIReplyEngine:
             lines = [
                 "【筛选条件冲突（最高优先级，覆盖其它反问/引导话术）】",
                 "客户提到了" + "和".join(what) + "：这是筛选条件冲突，不是购买张数。",
-                "票务已返回 level=maybe（不确定），本回合没有已确认价格。",
+                "票务这类回合没有已确认价格（老版通常返回 level=maybe）。",
                 "必须反问客户确认具体是哪一天、哪一档；绝不问张数（不能问“要一张还是两张”“几张”），"
                 "绝不报价，也不要催客户拍下。",
             ]
@@ -1308,6 +1357,11 @@ class AIReplyEngine:
             "inherited": {},
             "slot_conflict": "",
         }
+        # 先按本轮槽位算冲突：即使不允许继承（换话题/砍价），本轮自己说了
+        # 「20号和21号」也不能把 slot_conflict 丢掉。
+        result["slot_conflict"] = AIReplyEngine._slot_conflict_from(
+            result["days"], result["faces"]
+        )
         if not allowed:
             return result
         for field in ("days", "faces", "qty", "area"):
@@ -1318,7 +1372,7 @@ class AIReplyEngine:
                     list(entry[field]) if field in ("days", "faces") else entry[field]
                 )
                 result["inherited"][field] = True
-        # 继承后仍按最终槽位判冲突，避免「20号和21号」被拆到两轮里漏掉信号
+        # 继承后再算一次，避免「20号和21号」被拆到两轮里漏掉信号
         result["slot_conflict"] = AIReplyEngine._slot_conflict_from(
             result["days"], result["faces"]
         )
@@ -1384,10 +1438,13 @@ class AIReplyEngine:
             if not isinstance(item, dict) or str(item.get("role") or "") != "user":
                 continue
             got = self.extract_slots(str(item.get("content") or ""), known_faces)
-            if got["days"]:
-                entry["days"] = list(got["days"])
-            if got["faces"]:
-                entry["faces"] = list(got["faces"])
+            # 累积去重：客户先问「20号」再问「21号」，不能让最后一条把前面的日期抹掉。
+            for day in got["days"]:
+                if day not in entry["days"]:
+                    entry["days"].append(day)
+            for face in got["faces"]:
+                if face not in entry["faces"]:
+                    entry["faces"].append(face)
             if got["qty"]:
                 entry["qty"] = got["qty"]
             if got["area"]:
@@ -1464,6 +1521,191 @@ class AIReplyEngine:
         except Exception as exc:
             logger.warning(f"【{cookie_id}】多轮槽位补全失败，按原句查价：{exc}")
             return str(message or "").strip(), {}
+
+    # ==================== 逐档报价（代指上一轮票面清单） ====================
+    @staticmethod
+    def extract_catalog_faces(history: Any, known_faces: Any = None) -> List[int]:
+        """从上一轮 AI 给出的「票面清单」里抽档位（不是从报价里抽售价）。
+
+        只看 assistant 消息、且消息里带票面/档位字眼、且没有 ¥/元/块这样的售价标记。
+        known_faces（模板 faceValues / 票务 knowledge.faces）给了就当白名单，避免把
+        AI 话术里顺手写的其它数字当成票面。
+        """
+        known = {int(x) for x in (known_faces or []) if str(x).isdigit()}
+        for item in reversed(list(history or [])):
+            if not isinstance(item, dict) or str(item.get("role") or "") != "assistant":
+                continue
+            text = str(item.get("content") or "")
+            if not re.search(r"票面|票档|档位|档", text):
+                continue
+            if re.search(r"[¥￥]|\d+\s*(?:元|块)", text):
+                continue
+            faces = [int(x) for x in re.findall(r"(?<!\d)(\d{3,4})(?!\d)", text)]
+            if known:
+                faces = [f for f in faces if f in known]
+            faces = list(dict.fromkeys(faces))[:12]
+            if faces:
+                return faces
+        return []
+
+    @staticmethod
+    def _face_price_days(message: str, history: Any) -> List[int]:
+        """本轮明说的日期优先；没说就从最近的用户消息里找，多个日期就不猜。"""
+        pat = re.compile(r"(\d{1,2})\s*[号日]")
+
+        def _days(text: str) -> List[int]:
+            return [
+                int(m.group(1)) for m in pat.finditer(str(text or ""))
+                if 1 <= int(m.group(1)) <= 31
+            ]
+
+        current = _days(message)
+        if current:
+            return list(dict.fromkeys(current))
+        seen: List[int] = []
+        for item in reversed(list(history or [])):
+            if not isinstance(item, dict) or str(item.get("role") or "") != "user":
+                continue
+            for day in _days(item.get("content")):
+                if day not in seen:
+                    seen.append(day)
+        return seen
+
+    async def maybe_breakdown_face_prices(
+        self,
+        message: str,
+        history: Any,
+        *,
+        ask_fn: Any = None,
+        baseline_quote: Optional[Dict[str, Any]] = None,
+        hint: str = "",
+        account_id: str = "",
+        template_id: str = "",
+        use_cache: bool = False,
+        ignore_enabled: bool = False,
+        known_faces: Any = None,
+    ) -> Optional[Dict[str, Any]]:
+        """客户问「分别是多少钱」：逐档调 /api/ask，拼成一份逐档报价。
+
+        沙盒试聊和线上真发共用这一个函数；每个档位单独问一次，价格、自有票/群票
+        口径全用票务返回值，闲鱼侧不算价。识别不到/没有历史清单/查不到任何一档价
+        就返回 None，调用方照旧走原来的 ask_ticket 链路。
+        """
+        if not detect_face_price_question(message, self._current_seat_rules()):
+            return None
+        if isinstance(baseline_quote, dict) and baseline_quote.get("_face_price_breakdown"):
+            return baseline_quote
+        if ask_fn is None:
+            from app.services.xianyu.ticket_price_bridge import ask_ticket as ask_fn
+
+        kb = baseline_quote.get("knowledge") if isinstance(baseline_quote, dict) else None
+        face_hints = list(known_faces or [])
+        if isinstance(kb, dict) and kb.get("faces"):
+            face_hints += list(kb["faces"])
+        faces = self.extract_catalog_faces(history, face_hints or None)
+        if not faces:
+            return None
+        days = self._face_price_days(message, history)
+        if len(days) > 1:
+            # 多个日期要按日期分别报价，先留给槽位冲突反问，不在这里瞎挑一天
+            return None
+        day = days[0] if days else None
+
+        priced: List[tuple] = []
+        missing: List[int] = []
+        details: List[Dict[str, Any]] = []
+        for face in faces:
+            q = f"{day}号{face}多少钱" if day else f"{face}多少钱"
+            try:
+                one = await ask_fn(
+                    q, quote_hint=hint, account_id=account_id, template_id=template_id,
+                    use_cache=False,  # 逐档问价必须拿最新价
+                    ignore_enabled=ignore_enabled,
+                )
+            except Exception as exc:
+                logger.warning(f"[逐档报价] {q} 查价失败: {exc}")
+                one = None
+            unit = None
+            if isinstance(one, dict) and str(one.get("level") or "") == "yes":
+                money = one.get("quote") if isinstance(one.get("quote"), dict) else {}
+                unit = money.get("unit")
+                if unit is None:
+                    event = one.get("event") if isinstance(one.get("event"), dict) else {}
+                    unit = event.get("sale_price")
+            price = None
+            try:
+                if unit not in (None, ""):
+                    price = int(float(unit))
+            except Exception:
+                price = None
+            if price is not None and price > 0:
+                priced.append((face, price))
+                details.append({
+                    "face": face, "price": price, "level": "yes",
+                    "reply": str((one or {}).get("reply") or ""),
+                    "owned": bool((one or {}).get("quote", {}).get("owned"))
+                    if isinstance((one or {}).get("quote"), dict) else False,
+                })
+            else:
+                missing.append(face)
+                details.append({
+                    "face": face, "price": None,
+                    "level": str((one or {}).get("level") or "no"),
+                    "reply": str((one or {}).get("reply") or ""),
+                })
+        if not priced:
+            if not day and faces:
+                # 客户问「分别是多少钱」但没说哪天：票务不支持无日期单档报价（红线），
+                # 逐档查不到价。此时绝不能让模型自由发挥成「帮你确认下、稍等」这种
+                # 既不报价也不推进的傻话——给一句确定性的反问日期，把话接住。
+                ask_reply = (
+                    "具体是哪天的呀？告诉我日期，"
+                    "我按那天把每个档位的价格挨个报给你。"
+                )
+                logger.info(f"[逐档报价] {message} -> 无日期，反问日期")
+                return {
+                    "ok": True,
+                    "level": "vague",
+                    "reply": ask_reply,
+                    "answer": ask_reply,
+                    "quote": {},
+                    "knowledge": {"faces": faces},
+                    "intent": {"showDays": [], "faces": []},
+                    "stats": {"level": "vague"},
+                    "_from": "face_price_ask_day",
+                    "_face_price_breakdown": False,
+                    "matched_template": str(
+                        (baseline_quote or {}).get("matched_template") or ""
+                    ),
+                }
+            return None
+
+        # 每档一行：一是客户看得清，二是 build_template_reply 遇到多行会原样发，
+        # 不会把逐档汇总压成「有的，¥X一张」这种只报一档的话术。
+        lines = [f"{day}号各档售价：" if day else "各档售价："]
+        lines += [f"{f}票面 ¥{p}" for f, p in priced]
+        if missing:
+            lines.append("/".join(str(f) for f in missing) + "票面暂时没看到")
+        reply = "\n".join(lines)
+        logger.info(f"[逐档报价] {message} -> {reply}")
+        return {
+            "ok": True,
+            "level": "yes",
+            "reply": reply,
+            "answer": reply,
+            "quote": {},
+            "quotes": details,
+            "knowledge": {"faces": faces},
+            "intent": {"showDays": [day] if day else [], "faces": []},
+            "stats": {"level": "yes"},
+            "_from": "face_price_breakdown",
+            "_face_price_breakdown": True,
+            "_face_prices": {str(f): p for f, p in priced},
+            "_missing_faces": missing,
+            "matched_template": str(
+                (baseline_quote or {}).get("matched_template") or ""
+            ),
+        }
 
     def is_slot_followup(
         self,

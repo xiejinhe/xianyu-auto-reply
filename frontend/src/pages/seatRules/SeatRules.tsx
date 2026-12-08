@@ -132,6 +132,12 @@ const GUARD_META: Array<{ key: GuardKey; label: string; risk: string }> = [
     risk: '客户问了多个日期/票面（如「20号和21号980」）时，强制反问具体哪天哪档，'
       + '不许听成「两张」、不许问张数、不许报价；关掉即回旧行为。',
   },
+  {
+    key: 'face_price_breakdown',
+    label: '逐档报价闸门',
+    risk: '客户问「分别是多少钱」时，按上一轮票面清单逐档查价并逐档报价；'
+      + 'AI 含糊回「帮你确认」就回退逐档汇总原文。',
+  },
 ]
 
 const PLACEHOLDERS: Array<{ token: string; label: string }> = [

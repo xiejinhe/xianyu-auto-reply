@@ -3293,6 +3293,23 @@ async def ai_preview(request: AIPreviewRequest):
             )
             if asked and asked.get("ok"):
                 ticket_quote = asked
+            # 客户问「分别是多少钱」时，票务看到多个票面只会返回 maybe；
+            # 从上一轮清单抽票面逐档查价，沙盒和线上共用引擎里的同一函数。
+            # 必须放在 if asked 之外：没填模板ID时首轮 ask_ticket 认不出明星返回 None，
+            # 但逐档查价可以从历史清单抽票面自己认，不能因为首轮失败就跳过。
+            breakdown = await engine.maybe_breakdown_face_prices(
+                message,
+                request.history,
+                ask_fn=ask_ticket,
+                baseline_quote=ticket_quote,
+                hint=hint,
+                account_id=account_id,
+                template_id=request.template_id,
+                use_cache=False,
+                ignore_enabled=True,
+            )
+            if breakdown:
+                ticket_quote = breakdown
 
         result = await engine.preview_reply(
             cookie_id=account_id,
@@ -3316,5 +3333,7 @@ async def ai_preview(request: AIPreviewRequest):
         "event": tq.get("event") or {},
         "seat": tq.get("seat") or {},
         "seat_policy": tq.get("seat_policy") or {},
+        "face_breakdown": bool(tq.get("_face_price_breakdown")),
+        "face_prices": tq.get("_face_prices") or {},
     }
     return {"success": bool(result.get("ok")), "data": result}

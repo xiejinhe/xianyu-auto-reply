@@ -954,6 +954,35 @@ class AutoReplyService:
             ticket = daipai_ticket
             if ticket is None:
                 ticket = await ask_ticket(message, quote_hint=item_hint, account_id=receiver)
+                # 「分别是多少钱」：票务看到多个票面只会回 maybe，AI 手里没价。
+                # 从上一轮 AI 列的票面清单逐档查价，线上真发与沙盒共用引擎里同一函数。
+                try:
+                    from app.services.xianyu.ai_reply_engine import (
+                        detect_face_price_question, get_ai_reply_engine,
+                    )
+                    if ticket and detect_face_price_question(message):
+                        from common.models.ai_chat_message import AIChatMessage
+                        async with async_session_maker() as hs:
+                            rows = (await hs.execute(
+                                select(AIChatMessage.role, AIChatMessage.content)
+                                .where(
+                                    AIChatMessage.chat_id == chat_id,
+                                    AIChatMessage.cookie_id == receiver,
+                                )
+                                .order_by(AIChatMessage.created_at.desc())
+                                .limit(12)
+                            )).all()
+                        history = [
+                            {"role": r[0], "content": r[1]} for r in reversed(rows)
+                        ]
+                        breakdown = await get_ai_reply_engine().maybe_breakdown_face_prices(
+                            message, history, ask_fn=ask_ticket, baseline_quote=ticket,
+                            hint=item_hint, account_id=receiver, use_cache=False,
+                        )
+                        if breakdown:
+                            ticket = breakdown
+                except Exception as _be:
+                    logger.debug(f"【{receiver}】逐档报价汇总跳过，沿用票务原结果: {_be}")
             if not ticket:
                 return False
             answer = str(ticket.get("answer") or ticket.get("reply") or "").strip()
@@ -1144,6 +1173,8 @@ class AutoReplyService:
                 "quote": ticket.get("quote"),
                 "quotes": ticket.get("quotes"),
                 "knowledge": ticket.get("knowledge"),
+                "face_breakdown": bool(ticket.get("_face_price_breakdown")),
+                "face_prices": ticket.get("_face_prices"),
                 "where": ticket.get("where"),
                 "sent": sent,
                 "send_mode": "real" if real_send else "dry_run",
@@ -3128,6 +3159,10 @@ class AutoReplyService:
                             "knowledge": snapshot.get("knowledge"),
                             "where": snapshot.get("where"),
                             "matched_template": snapshot.get("matched_template"),
+                            "_face_price_breakdown": bool(
+                                snapshot.get("face_breakdown")
+                            ),
+                            "_face_prices": snapshot.get("face_prices") or {},
                             "_from": "bridge_cache",
                         }
                         # 复用桥结果时把报价事件一并带过来（幂等落库 / guard 回写）
@@ -3160,6 +3195,40 @@ class AutoReplyService:
                             # 票务没查到：明确告诉 AI「没有价格来源」，禁止它自己编
                             ticket_quote = {"_no_source": True, "_from": "ai_prefetch"}
                             logger.info(f"【{self.cookie_id}】票务无匹配报价，AI 进入禁止报价模式")
+                    # 桥阶段没拿到历史清单（例如会话刚恢复）时，AI 阶段再兜一次：
+                    # 客户问「分别是多少钱」必须逐档查价，不能拿 maybe 让模型含糊。
+                    if ticket_quote and not ticket_quote.get("_face_price_breakdown"):
+                        try:
+                            from app.services.xianyu.ai_reply_engine import (
+                                detect_face_price_question,
+                            )
+                            if detect_face_price_question(send_message):
+                                from common.models.ai_chat_message import AIChatMessage
+                                async with async_session_maker() as hs:
+                                    rows = (await hs.execute(
+                                        select(AIChatMessage.role, AIChatMessage.content)
+                                        .where(
+                                            AIChatMessage.chat_id == chat_id,
+                                            AIChatMessage.cookie_id == self.cookie_id,
+                                        )
+                                        .order_by(AIChatMessage.created_at.desc())
+                                        .limit(12)
+                                    )).all()
+                                hist = [
+                                    {"role": r[0], "content": r[1]}
+                                    for r in reversed(rows)
+                                ]
+                                breakdown = await ai_engine.maybe_breakdown_face_prices(
+                                    send_message, hist, baseline_quote=ticket_quote,
+                                    hint=str(item_info.get("title") or ""),
+                                    account_id=self.cookie_id, use_cache=False,
+                                )
+                                if breakdown:
+                                    ticket_quote = breakdown
+                        except Exception as _be:
+                            logger.debug(
+                                f"【{self.cookie_id}】AI 阶段逐档报价跳过，沿用原报价: {_be}"
+                            )
                     if reply_trace is not None:
                         reply_trace.setdefault("context_snapshot", {})["ai_ticket_quote"] = {
                             "source": ticket_quote.get("_from"),

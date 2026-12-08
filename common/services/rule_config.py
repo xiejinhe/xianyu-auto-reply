@@ -47,6 +47,8 @@ GUARD_KEYS = (
     # 客户问了多个日期/票面（票务 level=maybe）时，强制反问日期/票面、不许问张数。
     # 关掉即回到旧路径：模型自己理解，可能把「20号和21号」听成「两张」。
     "slot_conflict_clarify",
+    # 客户问「上一轮那些票面分别是多少钱」时，逐档查价并汇总；关掉回旧路径。
+    "face_price_breakdown",
 )
 # 话术变体骨架：报价 / 没票 / 需要澄清 三类，每类多套开头，同会话轮换
 VARIANT_KEYS = ("quote", "none", "ask")
@@ -144,6 +146,7 @@ def default_seat_rules() -> dict:
             "invented_day": True,
             "banned_words": True,
             "slot_conflict_clarify": True,
+            "face_price_breakdown": True,
         },
         # 同会话轮换的开头骨架：空串表示不带前缀（直接说正文）。
         # 只换开头，价格/日期/票面/区域/随机说明全部原样保留。
