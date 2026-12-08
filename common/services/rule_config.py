@@ -11,7 +11,7 @@
   能不能承诺排数和座位号、能不能搜位置、备注
 - 区域词表 / 位置问法词表（页面可增删）
 - 报价与位置问答话术模板（{face} / {price} / {area} 占位）
-- 五道闸门开关（价格、位置承诺、区域披露、图片价格、编造日期、违禁词）
+- 闸门开关（价格、位置承诺、区域披露、图片价格、编造日期、违禁词、槽位冲突反问）
 """
 from __future__ import annotations
 
@@ -44,6 +44,9 @@ GUARD_KEYS = (
     "image_price",
     "invented_day",
     "banned_words",
+    # 客户问了多个日期/票面（票务 level=maybe）时，强制反问日期/票面、不许问张数。
+    # 关掉即回到旧路径：模型自己理解，可能把「20号和21号」听成「两张」。
+    "slot_conflict_clarify",
 )
 # 话术变体骨架：报价 / 没票 / 需要澄清 三类，每类多套开头，同会话轮换
 VARIANT_KEYS = ("quote", "none", "ask")
@@ -140,6 +143,7 @@ def default_seat_rules() -> dict:
             "image_price": True,
             "invented_day": True,
             "banned_words": True,
+            "slot_conflict_clarify": True,
         },
         # 同会话轮换的开头骨架：空串表示不带前缀（直接说正文）。
         # 只换开头，价格/日期/票面/区域/随机说明全部原样保留。

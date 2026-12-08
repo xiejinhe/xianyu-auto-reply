@@ -8,7 +8,7 @@
      templates.{group_quote_no_area, group_quote_with_area, daipai_quote,
                 position_ask_searchable, position_ask_locked, seat_rewrite},
      guards.{price, seat_promise, area_disclosure, image_price, invented_day,
-             banned_words}}
+             banned_words, slot_conflict_clarify}}
 
 本模块只做两件事：
 1. 轻量读取配置（get_seat_rules / refresh_seat_rules）：延迟 import rule_config，
@@ -52,6 +52,7 @@ GUARD_KEYS = (
     "image_price",
     "invented_day",
     "banned_words",
+    "slot_conflict_clarify",
 )
 TEMPLATE_KEYS = (
     "group_quote_no_area",
@@ -128,6 +129,7 @@ _FALLBACK_RULES: Dict[str, Any] = {
         "image_price": True,
         "invented_day": True,
         "banned_words": True,
+        "slot_conflict_clarify": True,
     },
 }
 

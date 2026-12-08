@@ -26,6 +26,7 @@ export type GuardKey =
   | 'image_price'
   | 'invented_day'
   | 'banned_words'
+  | 'slot_conflict_clarify'
 /** 话术开头骨架：报价 / 没票 / 需要澄清 三类，同会话轮换 */
 export type VariantKey = 'quote' | 'none' | 'ask'
 
@@ -67,6 +68,7 @@ export const GUARD_KEYS: GuardKey[] = [
   'image_price',
   'invented_day',
   'banned_words',
+  'slot_conflict_clarify',
 ]
 export const VARIANT_KEYS: VariantKey[] = ['quote', 'none', 'ask']
 
@@ -100,6 +102,7 @@ export function createDefaultSeatRules(): SeatRules {
       image_price: true,
       invented_day: true,
       banned_words: true,
+      slot_conflict_clarify: true,
     },
     variants: {
       quote: ['有的，', '这个有货，', ''],

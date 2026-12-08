@@ -433,6 +433,12 @@ class AIReplyEngine:
         if ticket_quote is not None:
             parts.append(self.TICKET_REASONING_DEMO)
             parts.append(self.build_ticket_quote_block(ticket_quote, question))
+            # 多日期/多票面冲突：票务已经正确返回 maybe，但模型会把「20号和21号」
+            # 听成「两张」。这里把「冲突的是筛选条件、不是张数」写死进提示词。
+            # 开关 guards.slot_conflict_clarify=false 时返回空串，回到旧路径。
+            conflict_rule = self.build_slot_conflict_rule(ticket_quote, slots, seat_rules)
+            if conflict_rule:
+                parts.append(conflict_rule)
             # 客户这轮问了位置：先反问想要什么位置，说明是帮找；不许承诺具体排/座位。
             # 这段提示词按配置生成（templates + sources.note），改配置话术就跟着变。
             if has_position_words(question, seat_rules):
@@ -530,6 +536,13 @@ class AIReplyEngine:
         ):
             if re.search(r"(?:¥|￥|\d+\s*(?:元|块钱)|(?<!\d)\d+\s*一张|一张\s*\d)", text):
                 return _reject("unquoted_price")
+
+        # 槽位冲突闸：客户说的是「20号和21号980」这种多个日期/票面（票务 level=maybe），
+        # 不是购买张数。模型常听成「两张」并反问张数，命中就回退票务的日期/票面确认话术。
+        # 开关：guards.slot_conflict_clarify=false → 跳过，回旧路径。
+        if _guards["slot_conflict_clarify"] and self.ticket_slot_conflict(ticket_quote):
+            if re.search(r"几张|多少张|两张|一张|张数|单张|双张", text):
+                return _reject("slot_conflict_qty_ask")
 
         # 红线词：老板配了就用老板的，没配过才用默认表。命中整句作废、回退原文。
         # 开关：guards.banned_words
@@ -641,13 +654,14 @@ class AIReplyEngine:
 
     @staticmethod
     def _guard_switches(rules: Any = None) -> Dict[str, bool]:
-        """六道闸门开关（配置 guards.*），缺项/读不到一律按开处理。"""
+        """闸门开关（配置 guards.*），缺项/读不到一律按开处理。"""
         cfg = rules if isinstance(rules, dict) else _seat_rules(None)
         guards = cfg.get("guards") if isinstance(cfg.get("guards"), dict) else {}
         out: Dict[str, bool] = {}
         for key in (
             "price", "seat_promise", "area_disclosure",
             "image_price", "invented_day", "banned_words",
+            "slot_conflict_clarify",
         ):
             raw = guards.get(key, True)
             if isinstance(raw, str):
@@ -1072,12 +1086,126 @@ class AIReplyEngine:
             return ""
 
     @staticmethod
+    def _slot_conflict_from(days: Any, faces: Any) -> str:
+        """槽位里日期/票面是否多值：'days' / 'faces' / 'days+faces' / ''。"""
+        bits: List[str] = []
+        if len(list(days or [])) > 1:
+            bits.append("days")
+        if len(list(faces or [])) > 1:
+            bits.append("faces")
+        return "+".join(bits)
+
+    @staticmethod
+    def ticket_slot_conflict(ticket_quote: Any) -> str:
+        """从票务 /api/ask 的实际字段认出「筛选条件冲突」，返回 days/faces/days+faces/''。
+
+        2026-12 沙盒核实的字段：``intent.showDays``、``intent.faces``、``intent.tiers``，
+        事件里还有 ``event.facts.dates`` / ``event.facts.faces``（camelCase 也兼容）。
+        没有 needClarify 这种字段，别猜。只有 level=maybe（或 stats.level=maybe）
+        才算冲突：level=list 的「20号有好几档」是在罗列，不是筛选条件打架。
+        """
+        if not isinstance(ticket_quote, dict):
+            return ""
+        level = str(ticket_quote.get("level") or "").strip().lower()
+        stats = ticket_quote.get("stats") if isinstance(ticket_quote.get("stats"), dict) else {}
+        if level != "maybe" and str(stats.get("level") or "").strip().lower() != "maybe":
+            return ""
+        intent = (
+            ticket_quote.get("intent") if isinstance(ticket_quote.get("intent"), dict) else {}
+        )
+        event = ticket_quote.get("event") if isinstance(ticket_quote.get("event"), dict) else {}
+        facts = event.get("facts") if isinstance(event.get("facts"), dict) else {}
+
+        def _values(*raw: Any) -> List[str]:
+            out: List[str] = []
+            for item in raw:
+                if isinstance(item, (list, tuple, set)):
+                    for one in item:
+                        text = str(one or "").strip()
+                        if text and text not in out:
+                            out.append(text)
+                else:
+                    text = str(item or "").strip()
+                    if text and text not in out:
+                        out.append(text)
+            return out
+
+        days = _values(
+            intent.get("showDays"), intent.get("days"),
+            facts.get("dates"), facts.get("days"),
+        )
+        faces = _values(intent.get("faces"), facts.get("faces"))
+        tiers = _values(intent.get("tiers"), facts.get("tiers"))
+        bits: List[str] = []
+        if len(days) > 1:
+            bits.append("days")
+        if len(faces) > 1 or len(tiers) > 1:
+            bits.append("faces")
+        return "+".join(bits)
+
+    def build_slot_conflict_rule(
+        self,
+        ticket_quote: Optional[Dict[str, Any]] = None,
+        slots: Optional[Dict[str, Any]] = None,
+        rules: Any = None,
+    ) -> str:
+        """多日期/多票面冲突时的硬提示词：反问日期/票面，绝不问张数、绝不报价。
+
+        关掉 guards.slot_conflict_clarify 就返回空串，完全回到旧路径。
+        """
+        try:
+            if not self._guard_switches(rules).get("slot_conflict_clarify", True):
+                return ""
+            conflict = self.ticket_slot_conflict(ticket_quote)
+            slot_conflict = str((slots or {}).get("slot_conflict") or "")
+            # 老票务没有 intent 字段时，拿本轮槽位兜底；仍要求 level=maybe
+            if not conflict and slot_conflict:
+                level = str((ticket_quote or {}).get("level") or "").strip().lower()
+                if level == "maybe":
+                    conflict = slot_conflict
+            if not conflict:
+                return ""
+
+            intent = (
+                ticket_quote.get("intent")
+                if isinstance(ticket_quote, dict) and isinstance(ticket_quote.get("intent"), dict)
+                else {}
+            )
+            days = [str(x) for x in (intent.get("showDays") or []) if str(x)]
+            faces = [str(x) for x in (intent.get("faces") or []) if str(x)]
+            if not days:
+                days = [str(x) for x in ((slots or {}).get("days") or []) if str(x)]
+            if not faces:
+                faces = [str(x) for x in ((slots or {}).get("faces") or []) if str(x)]
+            what = []
+            if "days" in conflict:
+                what.append("多个日期（" + "、".join(d + "号" for d in days[:4]) + "）" if days else "多个日期")
+            if "faces" in conflict:
+                what.append("多个票面（" + "、".join(faces[:4]) + "）" if faces else "多个票面")
+
+            lines = [
+                "【筛选条件冲突（最高优先级，覆盖其它反问/引导话术）】",
+                "客户提到了" + "和".join(what) + "：这是筛选条件冲突，不是购买张数。",
+                "票务已返回 level=maybe（不确定），本回合没有已确认价格。",
+                "必须反问客户确认具体是哪一天、哪一档；绝不问张数（不能问“要一张还是两张”“几张”），"
+                "绝不报价，也不要催客户拍下。",
+            ]
+            if "days" in conflict and days:
+                lines.append("参考说法：您说的是" + "还是".join(d + "号" for d in days[:2]) + "？我按您说的那天报准价。")
+            return "\n".join(lines)
+        except Exception as exc:
+            logger.warning(f"槽位冲突提示词生成失败，本轮不加这段规则：{exc}")
+            return ""
+
+    @staticmethod
     def extract_slots(message: str, known_faces: Any = None) -> Dict[str, Any]:
         """从客户问句抽结构化槽位，只帮模型听懂，绝不产生价格。"""
         import re as _re
 
         text = str(message or "")
-        slots: Dict[str, Any] = {"days": [], "faces": [], "qty": None, "area": ""}
+        slots: Dict[str, Any] = {
+            "days": [], "faces": [], "qty": None, "area": "", "slot_conflict": "",
+        }
         for m in _re.finditer(r"(\d{1,2})\s*[号日]", text):
             day = int(m.group(1))
             if 1 <= day <= 31 and day not in slots["days"]:
@@ -1094,6 +1222,10 @@ class AIReplyEngine:
             if area in text:
                 slots["area"] = area
                 break
+        # 多日期/多票面是「筛选条件冲突」，给提示词一个明确信号；张数不算冲突
+        slots["slot_conflict"] = AIReplyEngine._slot_conflict_from(
+            slots["days"], slots["faces"]
+        )
         return slots
 
     # ==================== 多轮槽位继承（会话级，进程内） ====================
@@ -1174,6 +1306,7 @@ class AIReplyEngine:
             "qty": current["qty"],
             "area": current["area"],
             "inherited": {},
+            "slot_conflict": "",
         }
         if not allowed:
             return result
@@ -1185,6 +1318,10 @@ class AIReplyEngine:
                     list(entry[field]) if field in ("days", "faces") else entry[field]
                 )
                 result["inherited"][field] = True
+        # 继承后仍按最终槽位判冲突，避免「20号和21号」被拆到两轮里漏掉信号
+        result["slot_conflict"] = AIReplyEngine._slot_conflict_from(
+            result["days"], result["faces"]
+        )
         return result
 
     def resolve_session_slots(

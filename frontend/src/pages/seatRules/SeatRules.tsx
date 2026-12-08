@@ -126,6 +126,12 @@ const GUARD_META: Array<{ key: GuardKey; label: string; risk: string }> = [
     label: '红线词闸门',
     risk: '拦下令牌词句（内部价、同行价、代拍费这类），命中就不发。',
   },
+  {
+    key: 'slot_conflict_clarify',
+    label: '槽位冲突反问闸门',
+    risk: '客户问了多个日期/票面（如「20号和21号980」）时，强制反问具体哪天哪档，'
+      + '不许听成「两张」、不许问张数、不许报价；关掉即回旧行为。',
+  },
 ]
 
 const PLACEHOLDERS: Array<{ token: string; label: string }> = [

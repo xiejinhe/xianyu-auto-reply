@@ -198,6 +198,95 @@ def check_offline_rules():
     )
 
 
+def _slot_conflict_quote(days, faces):
+    """按票务 /api/ask 2026-12 实测字段造的小样本（离线，不发请求）。"""
+    return {
+        "ok": True,
+        "level": "maybe",
+        "reply": "您问的日期或票面好像不止一个，我先跟您确认一下：具体是哪天、哪一档？我按您说的那个报准价。",
+        "quote": None,
+        "intent": {
+            "faces": faces, "tiers": [], "showDays": days, "qty": None, "budget": None,
+        },
+        "stats": {"level": "maybe", "matched": 0, "found": False},
+        "knowledge": {"faces": [980, 1280], "days": ["20", "21"]},
+        "event": {"facts": {"dates": days, "faces": faces}},
+    }
+
+
+def check_offline_slot_conflict():
+    """多日期/多票面冲突：槽位标记 + 硬提示词 + 反问张数兜底闸（纯函数，不发消息）。"""
+    root = os.path.join(ROOT, "websocket")
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from websocket.app.services.xianyu.ai_reply_engine import AIReplyEngine
+
+    engine = AIReplyEngine()
+
+    q1 = "20号980和21号980多少钱"
+    q2 = "20号和21号980分别多少钱"
+    q3 = "20号980多少钱"
+    s1, s2, s3 = (engine.extract_slots(q) for q in (q1, q2, q3))
+    check("SLOT-1 多日期槽位打冲突标记", s1["slot_conflict"] == "days" and s1["days"] == [20, 21], str(s1))
+    check("SLOT-2 「分别多少钱」同样标记日期冲突", s2["slot_conflict"] == "days", str(s2))
+    check("SLOT-3 单日期不误伤", s3["slot_conflict"] == "" and s3["days"] == [20], str(s3))
+    check("SLOT-4 多票面单独标记", engine.extract_slots("20号980和1280多少钱")["slot_conflict"] == "faces", "faces")
+
+    quote = _slot_conflict_quote([20, 21], [980])
+    rule = engine.build_slot_conflict_rule(quote, s1, None)
+    check(
+        "SLOT-5 冲突提示词强调不是张数",
+        "筛选条件冲突" in rule and "不是购买张数" in rule and "绝不问张数" in rule and "绝不报价" in rule,
+        rule.replace("\n", " | ")[:200],
+    )
+    prompt = engine.compose_system_prompt(
+        "price", {}, "", quote, q1, session_slots=s1,
+    )
+    check("SLOT-6 系统提示词确实带上冲突规则", "筛选条件冲突" in prompt and "不是购买张数" in prompt, "len=%d" % len(prompt))
+
+    single = _slot_conflict_quote([20], [980])
+    single["level"] = "yes"
+    single["stats"]["level"] = "yes"
+    check(
+        "SLOT-7 单日期确定报价不加冲突规则",
+        not engine.build_slot_conflict_rule(single, s3, None),
+        "rule=%s" % engine.build_slot_conflict_rule(single, s3, None),
+    )
+    check(
+        "SLOT-8 开关关掉回旧路径",
+        not engine.build_slot_conflict_rule(quote, s1, {"guards": {"slot_conflict_clarify": False}}),
+        "guard off",
+    )
+
+    old = getattr(engine, "_seat_rules_snapshot", {})
+    try:
+        bad = "20号和21号980的价我确认下，你要两张是吧？"
+        final, passed, reason = engine.guard_ticket_reply(bad, quote, question=q1)
+        check("SLOT-9 反问张数被兜底闸拦下", not passed and reason == "slot_conflict_qty_ask" and "哪天" in final,
+              "passed=%s reason=%s reply=%s" % (passed, reason, final[:60]))
+        engine._seat_rules_snapshot = {"guards": {"slot_conflict_clarify": False}}
+        final_off, passed_off, reason_off = engine.guard_ticket_reply(bad, quote, question=q1)
+        check("SLOT-10 关掉闸门后不再拦", passed_off and reason_off != "slot_conflict_qty_ask",
+              "passed=%s reason=%s" % (passed_off, reason_off))
+    finally:
+        engine._seat_rules_snapshot = old
+
+    defaults = rule_config.default_seat_rules()["guards"]
+    normalized = rule_config.normalize_seat_rules({})["guards"]
+    fallback = seat_policy._fallback_normalize({})["guards"]
+    check(
+        "SLOT-11 新闸门在三处默认均为开",
+        defaults.get("slot_conflict_clarify") is True
+        and normalized.get("slot_conflict_clarify") is True
+        and fallback.get("slot_conflict_clarify") is True,
+        "default=%s normalize=%s fallback=%s" % (
+            defaults.get("slot_conflict_clarify"),
+            normalized.get("slot_conflict_clarify"),
+            fallback.get("slot_conflict_clarify"),
+        ),
+    )
+
+
 def main():
     login_status, login = post(XIANYU + "/api/v1/auth/login", {"username": "admin", "password": "123456"})
     token = (login or {}).get("token")
@@ -205,6 +294,8 @@ def main():
 
     # 0. 存量配置 / 兜底配置离线回归（VIP/SVIP 不是区域词）
     check_offline_rules()
+    # 0b. 槽位冲突（多日期/多票面不问张数）离线回归
+    check_offline_slot_conflict()
 
     # 1. 票务：客户不问区域 → 回复不许主动报区域
     status, body = ask(TPL_CAI, "29号1988多少钱")

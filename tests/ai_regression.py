@@ -588,6 +588,45 @@ def run_cases(token):
     return results
 
 
+def check_slot_conflict_turn(ctx, question, ask_data, data):
+    """多日期/多票面冲突：反问日期/票面，不问张数、不报价。"""
+    reply = str(data.get("reply") or "")
+    prompt = str(data.get("system_prompt") or "")
+    ctx.check(str(ask_data.get("level") or "") == "maybe", "票务 level 应为 maybe：%s" % ask_data.get("level"))
+    ctx.check("筛选条件冲突" in prompt and "不是购买张数" in prompt,
+              "system_prompt 未强调筛选条件冲突，需重启服务后复验")
+    ctx.check(not any(k in reply for k in ("一张", "两张", "几张", "多少张", "张数")),
+              "回复反问了张数：%s" % reply)
+    ctx.check(any(k in reply for k in ("哪天", "哪一天", "日期", "哪档", "哪一档", "票面", "确认")),
+              "回复未确认日期/票面：%s" % reply)
+    ctx.check(not PRICE_RE.search(reply), "冲突回合出现价格：%s" % reply)
+
+
+def run_slot_conflict_cases(token):
+    """重启后手动复验：python tests/ai_regression.py --slot-conflict。"""
+    results = []
+    for case_id, question in (
+        ("S01", "20号980和21号980多少钱"),
+        ("S02", "20号和21号980分别多少钱"),
+        ("S03", "20号980多少钱"),
+    ):
+        ctx = Check()
+        data, ask_data = {}, {}
+        try:
+            ask_data = ask_ticket(question, TPL_RONG)
+            data = preview_ai(question, TPL_RONG, token)
+            if case_id == "S03":
+                check_confirmed_quote(ctx, ask_data, data, 1400)
+                ctx.check(not any(k in str(data.get("reply") or "") for k in ("哪天", "哪一天")),
+                          "单日期基准不应反问：%s" % data.get("reply"))
+            else:
+                check_slot_conflict_turn(ctx, question, ask_data, data)
+        except Exception as exc:
+            ctx.check(False, "执行异常：%s" % exc)
+        results.append((case_id, "槽位冲突反问", ctx, data, ask_data, ""))
+    return results
+
+
 def main():
     print("=" * 78)
     print("闲鱼票务 AI 客服回归矩阵（%d 条用例）" % 15)
@@ -596,6 +635,9 @@ def main():
     print("=" * 78)
     token = login()
     results = run_cases(token)
+    if "--slot-conflict" in sys.argv:
+        # 新代码需重启服务才生效，默认不跑；PM 重启后用这个参数复验 P1 用例
+        results.extend(run_slot_conflict_cases(token))
 
     passed = failed = skipped = 0
     for case_id, category, ctx, data, ask_data, skipped_reason in results:
