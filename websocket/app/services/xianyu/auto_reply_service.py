@@ -935,7 +935,14 @@ class AutoReplyService:
             from common.services.item_profile_service import (
                 load_item_profile, build_daipai_ticket,
             )
+            from common.services.quote_route import (
+                ROUTE_LEGACY, ROUTE_OWNED_ONLY, build_owned_ticket, resolve_quote_route,
+            )
+            prof = None
             daipai_ticket = None
+            route_info = {
+                "route": ROUTE_LEGACY, "template_id": "", "owned_tickets": [], "skip_owned": False,
+            }
             try:
                 async with async_session_maker() as ps:
                     prof = await load_item_profile(ps, receiver, item_id or "")
@@ -948,41 +955,73 @@ class AutoReplyService:
                             }
                             logger.info(f"【{self.cookie_id}】代拍价目表无对应项，不发价")
                             return False
+                    elif prof:
+                        # 纸质票：模板用档案显式绑定，票源按 quote_route 决定
+                        route_info = await resolve_quote_route(
+                            prof, receiver, item_id or "", message
+                        )
             except Exception as _e:
                 logger.warning(f"【{self.cookie_id}】读商品档案失败，回退票务查价: {_e}")
 
+            if prof is not None:
+                log_payload.setdefault("context_snapshot", {})["quote_route"] = {
+                    "route": route_info["route"],
+                    "template_id": route_info["template_id"],
+                    "owned_hits": len(route_info["owned_tickets"]),
+                }
+
             ticket = daipai_ticket
             if ticket is None:
-                ticket = await ask_ticket(message, quote_hint=item_hint, account_id=receiver)
-                # 「分别是多少钱」：票务看到多个票面只会回 maybe，AI 手里没价。
-                # 从上一轮 AI 列的票面清单逐档查价，线上真发与沙盒共用引擎里同一函数。
-                try:
-                    from app.services.xianyu.ai_reply_engine import (
-                        detect_face_price_question, get_ai_reply_engine,
-                    )
-                    if ticket and detect_face_price_question(message):
-                        from common.models.ai_chat_message import AIChatMessage
-                        async with async_session_maker() as hs:
-                            rows = (await hs.execute(
-                                select(AIChatMessage.role, AIChatMessage.content)
-                                .where(
-                                    AIChatMessage.chat_id == chat_id,
-                                    AIChatMessage.cookie_id == receiver,
-                                )
-                                .order_by(AIChatMessage.created_at.desc())
-                                .limit(12)
-                            )).all()
-                        history = [
-                            {"role": r[0], "content": r[1]} for r in reversed(rows)
-                        ]
-                        breakdown = await get_ai_reply_engine().maybe_breakdown_face_prices(
-                            message, history, ask_fn=ask_ticket, baseline_quote=ticket,
-                            hint=item_hint, account_id=receiver, use_cache=False,
+                if route_info["owned_tickets"]:
+                    ticket = build_owned_ticket(route_info["owned_tickets"], message)
+                    if ticket:
+                        log_payload["decision_reason"] = "owned_ticket_hit"
+                        logger.info(
+                            f"【{self.cookie_id}】自有票命中（{route_info['route']}），"
+                            f"直接报 sale_price: {ticket.get('reply')}"
                         )
-                        if breakdown:
-                            ticket = breakdown
-                except Exception as _be:
-                    logger.debug(f"【{receiver}】逐档报价汇总跳过，沿用票务原结果: {_be}")
+                if ticket is None and route_info["route"] == ROUTE_OWNED_ONLY:
+                    log_payload["decision_reason"] = "owned_only_no_match"
+                    logger.info(f"【{self.cookie_id}】仅自有票且没有命中，不查群、不发价")
+                    return False
+                if ticket is None:
+                    async def _ask_for_route(q: str, **kw):
+                        kw["template_id"] = route_info["template_id"]
+                        kw["skip_owned"] = route_info["skip_owned"]
+                        return await ask_ticket(q, **kw)
+
+                    ticket = await _ask_for_route(
+                        message, quote_hint=item_hint, account_id=receiver
+                    )
+                    # 「分别是多少钱」：票务看到多个票面只会回 maybe，AI 手里没价。
+                    # 从上一轮 AI 列的票面清单逐档查价，线上真发与沙盒共用引擎里同一函数。
+                    try:
+                        from app.services.xianyu.ai_reply_engine import (
+                            detect_face_price_question, get_ai_reply_engine,
+                        )
+                        if ticket and detect_face_price_question(message):
+                            from common.models.ai_chat_message import AIChatMessage
+                            async with async_session_maker() as hs:
+                                rows = (await hs.execute(
+                                    select(AIChatMessage.role, AIChatMessage.content)
+                                    .where(
+                                        AIChatMessage.chat_id == chat_id,
+                                        AIChatMessage.cookie_id == receiver,
+                                    )
+                                    .order_by(AIChatMessage.created_at.desc())
+                                    .limit(12)
+                                )).all()
+                            history = [
+                                {"role": r[0], "content": r[1]} for r in reversed(rows)
+                            ]
+                            breakdown = await get_ai_reply_engine().maybe_breakdown_face_prices(
+                                message, history, ask_fn=_ask_for_route, baseline_quote=ticket,
+                                hint=item_hint, account_id=receiver, use_cache=False,
+                            )
+                            if breakdown:
+                                ticket = breakdown
+                    except Exception as _be:
+                        logger.debug(f"【{receiver}】逐档报价汇总跳过，沿用票务原结果: {_be}")
             if not ticket:
                 return False
             answer = str(ticket.get("answer") or ticket.get("reply") or "").strip()
@@ -3122,6 +3161,9 @@ class AutoReplyService:
             from common.services.item_profile_service import (
                 load_item_profile, render_item_knowledge, build_daipai_ticket,
             )
+            from common.services.quote_route import (
+                ROUTE_LEGACY, ROUTE_OWNED_ONLY, build_owned_ticket, resolve_quote_route,
+            )
             item_profile = await load_item_profile(session, self.cookie_id, item_id or "")
             item_knowledge = render_item_knowledge(item_profile)
             daipai_ticket = build_daipai_ticket(item_profile, send_message) if item_profile else None
@@ -3132,9 +3174,24 @@ class AutoReplyService:
                 if reply_trace is not None:
                     reply_trace.setdefault("context_snapshot", {})["item_profile_daipai"] = daipai_ticket.get("reply")
 
+            route_info = {
+                "route": ROUTE_LEGACY, "template_id": "", "owned_tickets": [], "skip_owned": False,
+            }
+            if item_profile is not None and item_profile.business_type != "daipai":
+                route_info = await resolve_quote_route(
+                    item_profile, self.cookie_id, item_id or "", send_message
+                )
+                if reply_trace is not None:
+                    reply_trace.setdefault("context_snapshot", {})["quote_route"] = {
+                        "route": route_info["route"],
+                        "template_id": route_info["template_id"],
+                        "owned_hits": len(route_info["owned_tickets"]),
+                    }
+
             # —— 票务报价注入 ——
             # 客户问价时，价格必须由票务系统算，AI 只负责说人话。
             # 代拍商品例外：价格来自档案价目表，不查票务系统。
+            # 自有票命中例外：直接报 xy_owned_tickets.sale_price，不查群。
             # 优先复用同一条消息里票务桥已经查到的结果（避免重复请求），没有就现查。
             ticket_quote: Optional[Dict[str, Any]] = None
             try:
@@ -3145,7 +3202,22 @@ class AutoReplyService:
                     # 代拍商品但价目表没命中：不查群、不编价，让 AI 反问清楚
                     ticket_quote = {"_no_source": True, "_from": "daipai_no_match"}
                     logger.info(f"【{self.cookie_id}】代拍价目表无对应项，AI 反问不编价")
+                elif route_info["owned_tickets"]:
+                    ticket_quote = build_owned_ticket(route_info["owned_tickets"], send_message)
+                    if ticket_quote:
+                        logger.info(
+                            f"【{self.cookie_id}】AI 用自有票报价（{route_info['route']}）: "
+                            f"{ticket_quote.get('reply')}"
+                        )
+                elif route_info["route"] == ROUTE_OWNED_ONLY:
+                    ticket_quote = {"_no_source": True, "_from": "owned_only_no_match"}
+                    logger.info(f"【{self.cookie_id}】仅自有票且没有命中，AI 禁止报价")
                 elif _get_ws_settings().ticket_bridge_enabled:
+                    async def _ask_for_route(q: str, **kw):
+                        kw["template_id"] = route_info["template_id"]
+                        kw["skip_owned"] = route_info["skip_owned"]
+                        return await ask_ticket(q, **kw)
+
                     snapshot = {}
                     if reply_trace is not None:
                         snapshot = (reply_trace.get("context_snapshot") or {}).get("ticket_bridge") or {}
@@ -3173,14 +3245,13 @@ class AutoReplyService:
                             f"【{self.cookie_id}】AI 复用票务桥报价: {ticket_quote.get('reply')}"
                         )
                     else:
-                        from app.services.xianyu.ticket_price_bridge import ask_ticket
                         hint = str(item_info.get("title") or "")
                         # 多轮槽位补全：客户追问「那21号呢」时，把上一轮说过的
                         # 票面/区域/日期补进问句再查价（价格仍只由票务返回）。
                         ask_question, _turn_slots = ai_engine.expand_ticket_question(
                             self.cookie_id, chat_id, send_user_id, send_message
                         )
-                        ticket_quote = await ask_ticket(
+                        ticket_quote = await _ask_for_route(
                             ask_question, quote_hint=hint, account_id=self.cookie_id
                         )
                         if ticket_quote:
@@ -3219,7 +3290,8 @@ class AutoReplyService:
                                     for r in reversed(rows)
                                 ]
                                 breakdown = await ai_engine.maybe_breakdown_face_prices(
-                                    send_message, hist, baseline_quote=ticket_quote,
+                                    send_message, hist, ask_fn=_ask_for_route,
+                                    baseline_quote=ticket_quote,
                                     hint=str(item_info.get("title") or ""),
                                     account_id=self.cookie_id, use_cache=False,
                                 )

@@ -31,6 +31,18 @@ export type GuardKey =
 /** 话术开头骨架：报价 / 没票 / 需要澄清 三类，同会话轮换 */
 export type VariantKey = 'quote' | 'none' | 'ask'
 
+/** 逐档报价配置：问句词、价格词、反问/汇总话术、含糊词（都是配置，不写死在代码里） */
+export interface FaceBreakdown {
+  enabled: boolean
+  question_keywords: string[]
+  price_keywords: string[]
+  ask_day_reply: string
+  summary_header: string
+  price_line: string
+  missing_suffix: string
+  vague_words: string[]
+}
+
 export interface SourceRule {
   report_area: ReportArea
   promise_row: boolean
@@ -48,6 +60,8 @@ export interface SeatRules {
   guards: Record<GuardKey, boolean>
   /** 开头骨架：每类多套，同会话轮换；空串代表不带前缀 */
   variants: Record<VariantKey, string[]>
+  /** 逐档报价：词表与话术全部可配 */
+  face_breakdown: FaceBreakdown
   /** 后端会带 version，页面不改它，只负责原样回传 */
   version?: number
 }
@@ -111,6 +125,17 @@ export function createDefaultSeatRules(): SeatRules {
       quote: ['有的，', '这个有货，', ''],
       none: ['这个暂时没有，', '这边暂时没看到，', '说实话，这个暂时没有，'],
       ask: ['这样，', '跟你说下，', ''],
+    },
+    // 逐档报价：与后端 rule_config.default_seat_rules() 默认值逐字一致
+    face_breakdown: {
+      enabled: true,
+      question_keywords: ['分别', '各自', '逐个', '逐档', '每档', '每一档', '各档', '各个', '各是', '都是', '都', '均', '加多少'],
+      price_keywords: ['多少钱', '什么价', '什么价位', '价格', '报价', '几块', '几块钱', '加多少'],
+      ask_day_reply: '具体是哪天的呀？告诉我日期，我按那天把每个档位的价格挨个报给你。',
+      summary_header: '各档售价：',
+      price_line: '{face}票面 ¥{price}',
+      missing_suffix: '票面暂时没看到',
+      vague_words: ['帮你确认下', '稍等', '回头看'],
     },
   }
 }
@@ -212,6 +237,20 @@ export function normalizeSeatRules(raw: unknown): SeatRules {
     variants[key] = normalizeVariants(rawVariants[key], defaults.variants[key])
   }
 
+  // 逐档报价：缺字段回落默认；词表按通用词表口径去空去重（显式空数组保留，等于关掉识别）
+  const rawFb = isRecord(raw.face_breakdown) ? raw.face_breakdown : {}
+  const fbBase = defaults.face_breakdown
+  const face_breakdown: FaceBreakdown = {
+    enabled: asBool(rawFb.enabled, fbBase.enabled),
+    question_keywords: normalizeWords(rawFb.question_keywords, fbBase.question_keywords),
+    price_keywords: normalizeWords(rawFb.price_keywords, fbBase.price_keywords),
+    vague_words: normalizeWords(rawFb.vague_words, fbBase.vague_words),
+    ask_day_reply: asText(rawFb.ask_day_reply, fbBase.ask_day_reply),
+    summary_header: asText(rawFb.summary_header, fbBase.summary_header),
+    price_line: asText(rawFb.price_line, fbBase.price_line),
+    missing_suffix: asText(rawFb.missing_suffix, fbBase.missing_suffix),
+  }
+
   return {
     version: Number.isFinite(versionNumber) && versionNumber >= 1 ? Math.floor(versionNumber) : defaults.version,
     enabled: asBool(raw.enabled, defaults.enabled),
@@ -221,6 +260,7 @@ export function normalizeSeatRules(raw: unknown): SeatRules {
     templates,
     guards,
     variants,
+    face_breakdown,
   }
 }
 

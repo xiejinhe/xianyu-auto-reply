@@ -159,12 +159,109 @@ def detect_position_ask(message: str, rules: Any = None) -> bool:
 # 客户问「都有什么票面」→ AI 列清单 → 客户问「分别是多少钱」时，票务 /api/ask
 # 看到多个票面会返回 maybe「先确认一下」，AI 手里没有报价只能含糊。
 # 这里把「指代上一轮清单」的问句单独识别出来，逐档查价、逐档汇总，价格仍全部来自票务。
-_FACE_FOLLOWUP_RE = re.compile(
-    r"(?:分别|各自|逐个|逐档|每档|每一档|各档|各个|各是|都是|都|均)"
-    r".{0,8}(?:多少钱|什么价|什么价位|价格|报价|几块|几块钱)"
-    r"|(?:多少钱|什么价|价格|报价|几块)"
-    r".{0,6}(?:分别|各自|逐档|每档|每一档|各档|各个|都是|都)"
+#
+# 这些是配置，不写死在代码里：词表/话术读 seat_rules.face_breakdown，
+# 下面这份常量只在配置读不到（老库、rule_config 不可用）时兜底，值与页面默认逐字一致。
+_FACE_BREAKDOWN_DEFAULTS: Dict[str, Any] = {
+    "enabled": True,
+    "question_keywords": [
+        "分别", "各自", "逐个", "逐档", "每档", "每一档", "各档",
+        "各个", "各是", "都是", "都", "均", "加多少",
+    ],
+    "price_keywords": [
+        "多少钱", "什么价", "什么价位", "价格", "报价", "几块", "几块钱", "加多少",
+    ],
+    "ask_day_reply": "具体是哪天的呀？告诉我日期，我按那天把每个档位的价格挨个报给你。",
+    "summary_header": "各档售价：",
+    "price_line": "{face}票面 ¥{price}",
+    "missing_suffix": "票面暂时没看到",
+    "vague_words": ["帮你确认下", "稍等", "回头看"],
+}
+
+
+def _cfg_bool(value: Any, default: bool) -> bool:
+    """配置里的开关可能是 bool / 数字 / 字符串，口径与 rule_config._as_bool 一致。"""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        text = value.strip().lower()
+        return default if not text else text not in ("0", "false", "no", "off", "否", "关", "关闭")
+    return default
+
+
+def _face_breakdown_config(rules: Any = None) -> Dict[str, Any]:
+    """读 face_breakdown 配置；缺字段/读不到一律用内置默认，绝不抛。"""
+    cfg = _seat_rules(rules)
+    raw = cfg.get("face_breakdown") if isinstance(cfg, dict) else None
+    if not isinstance(raw, dict):
+        return dict(_FACE_BREAKDOWN_DEFAULTS)
+    out = dict(_FACE_BREAKDOWN_DEFAULTS)
+    out["enabled"] = _cfg_bool(raw.get("enabled"), _FACE_BREAKDOWN_DEFAULTS["enabled"])
+    for key in ("question_keywords", "price_keywords", "vague_words"):
+        words = raw.get(key)
+        if isinstance(words, (list, tuple, set)):
+            out[key] = [str(w).strip() for w in words if str(w).strip()]
+        elif isinstance(words, str):
+            out[key] = [
+                w.strip()
+                for w in words.replace("\n", ",").replace("\r", ",").split(",")
+                if w.strip()
+            ]
+        else:
+            out[key] = list(_FACE_BREAKDOWN_DEFAULTS[key])
+    for key in ("ask_day_reply", "summary_header", "price_line", "missing_suffix"):
+        value = raw.get(key)
+        out[key] = (
+            value.strip()
+            if isinstance(value, str) and value.strip()
+            else _FACE_BREAKDOWN_DEFAULTS[key]
+        )
+    return out
+
+
+def _face_alt(words: List[str]) -> str:
+    """把配置词表拼成正则分支；长词排前面，避免「每档」抢掉「每一档」。"""
+    return "|".join(re.escape(w) for w in sorted(set(words), key=len, reverse=True))
+
+
+def _compile_face_followup(
+    question_words: List[str], price_words: List[str]
+) -> Optional[re.Pattern]:
+    """按配置词表编译逐档问句正则（保留原正则结构，词表不再写死）。
+
+    「加多少」按老板口径 = 问卖价：它同时在两个词表里，单独出现也算命中。
+    """
+    q, p = _face_alt(question_words), _face_alt(price_words)
+    if not q or not p:
+        return None
+    dual = [w for w in price_words if w in question_words]
+    parts = [rf"(?:{q}).{{0,8}}(?:{p})", rf"(?:{p}).{{0,6}}(?:{q})"]
+    if dual:
+        parts.append(rf"(?:{_face_alt(dual)})")
+    try:
+        return re.compile("|".join(parts))
+    except re.error:
+        return None
+
+
+# 默认词表编译出来的正则，保留旧模块级符号（配置动态正则见 _face_followup_regex）
+_FACE_FOLLOWUP_RE = _compile_face_followup(
+    _FACE_BREAKDOWN_DEFAULTS["question_keywords"],
+    _FACE_BREAKDOWN_DEFAULTS["price_keywords"],
 )
+_FACE_FOLLOWUP_CACHE: Dict[tuple, Optional[re.Pattern]] = {}
+
+
+def _face_followup_regex(rules: Any = None) -> Optional[re.Pattern]:
+    cfg = _face_breakdown_config(rules)
+    key = (tuple(cfg["question_keywords"]), tuple(cfg["price_keywords"]))
+    if len(_FACE_FOLLOWUP_CACHE) > 64:
+        _FACE_FOLLOWUP_CACHE.clear()
+    if key not in _FACE_FOLLOWUP_CACHE:
+        _FACE_FOLLOWUP_CACHE[key] = _compile_face_followup(list(key[0]), list(key[1]))
+    return _FACE_FOLLOWUP_CACHE[key]
 
 
 def _flag_from_rules(rules: Any, key: str, default: bool = True) -> bool:
@@ -180,11 +277,15 @@ def _flag_from_rules(rules: Any, key: str, default: bool = True) -> bool:
 def detect_face_price_question(message: str, rules: Any = None) -> bool:
     """客户是不是在问「上一轮那些票面分别多少钱」（指代清单，不是新报价）。
 
-    开关：guards.face_price_breakdown，默认开；关掉后回到旧的 maybe/清单路径。
+    开关：guards.face_price_breakdown + face_breakdown.enabled，默认都开；
+    问句/价格词表来自配置（这些是配置，不写死在代码里）。
     """
     if not _flag_from_rules(rules, "face_price_breakdown", True):
         return False
-    return bool(_FACE_FOLLOWUP_RE.search(str(message or "")))
+    if not _face_breakdown_config(rules)["enabled"]:
+        return False
+    pattern = _face_followup_regex(rules)
+    return bool(pattern and pattern.search(str(message or "")))
 
 
 class AIReplyEngine:
@@ -465,14 +566,17 @@ class AIReplyEngine:
         if ticket_quote is not None:
             parts.append(self.TICKET_REASONING_DEMO)
             parts.append(self.build_ticket_quote_block(ticket_quote, question))
-            # 逐档报价汇总：模型最容易把清单追问答成「帮你确认下」，这里写死口径。
+            # 逐档报价汇总：模型最容易把清单追问答成「帮你确认下」。
             # 价格数字只来自【本次报价】的参考话术，AI 不得新增、删档或改数。
+            # 含糊词来自 face_breakdown.vague_words（这些是配置，不写死在代码里）。
             if ticket_quote.get("_face_price_breakdown"):
+                _vague_words = _face_breakdown_config(seat_rules)["vague_words"]
+                _vague_hint = "、".join(f"「{w}」" for w in _vague_words)
                 parts.append(
                     "【逐档报价（最高优先级）】客户问的是上一轮票面清单里每档的售价。"
                     "【本次报价】的参考话术已经逐档列出票价：每个档位都要按原数字报出来，"
                     "没票的档位如实说暂时没看到。"
-                    "禁止用「帮你确认下」「稍等」「回头看」这类含糊话代替报价，"
+                    f"禁止用{_vague_hint}这类含糊话代替报价，"
                     "禁止少报任何一档，禁止自己改数字。"
                 )
             # 多日期/多票面冲突：票务已经正确返回 maybe，但模型会把「20号和21号」
@@ -518,6 +622,8 @@ class AIReplyEngine:
         #   亏损与纠纷风险自负；关掉 red word（guards.banned_words=false）同理。
         _rules = self._current_seat_rules()
         _guards = self._guard_switches(_rules)
+        # 逐档报价话术/含糊词读配置（这些是配置，不写死在代码里）
+        _fb_cfg = _face_breakdown_config(_rules)
 
         # 老板自己配的禁用词：命中就尽量换成票务给的原文，换不了就只记日志不拦
         if _guards["banned_words"]:
@@ -540,13 +646,20 @@ class AIReplyEngine:
             return (fallback or "这个我帮你确认下，稍等我回你"), False, reason
 
         # 逐档汇总闸：客户问「分别是多少钱」，票务已经逐档查到价并汇总成
-        # _face_price_breakdown。AI 再用「帮你确认下 / 稍等」糊弄过去就直接回退汇总原文，
+        # _face_price_breakdown。AI 再含糊过去就直接回退汇总原文，
         # 绝不能让客户拿着清单却拿不到任何一档的售价。
+        # 含糊词读 face_breakdown.vague_words（这些是配置，不写死在代码里）；
+        # 「整句一个价格数字都没有」这条原有的价格校验保持不变，绝不松闸。
+        _vague_hit = any(w in text for w in _fb_cfg["vague_words"])
         if (
             _guards["face_price_breakdown"]
+            and _fb_cfg["enabled"]
             and ticket_quote.get("_face_price_breakdown")
             and str(ticket_quote.get("level") or "") in ("yes", "list")
-            and not re.search(r"(?:[¥￥]\s*\d|\d+\s*(?:元|块))", text)
+            and (
+                _vague_hit
+                or not re.search(r"(?:[¥￥]\s*\d|\d+\s*(?:元|块))", text)
+            )
         ):
             return _reject("face_price_breakdown_vague")
 
@@ -1590,9 +1703,12 @@ class AIReplyEngine:
         沙盒试聊和线上真发共用这一个函数；每个档位单独问一次，价格、自有票/群票
         口径全用票务返回值，闲鱼侧不算价。识别不到/没有历史清单/查不到任何一档价
         就返回 None，调用方照旧走原来的 ask_ticket 链路。
+
+        反问话术与逐档汇总格式全部读 face_breakdown 配置（这些是配置，不写死在代码里）。
         """
         if not detect_face_price_question(message, self._current_seat_rules()):
             return None
+        _fb = _face_breakdown_config(self._current_seat_rules())
         if isinstance(baseline_quote, dict) and baseline_quote.get("_face_price_breakdown"):
             return baseline_quote
         if ask_fn is None:
@@ -1658,10 +1774,7 @@ class AIReplyEngine:
                 # 客户问「分别是多少钱」但没说哪天：票务不支持无日期单档报价（红线），
                 # 逐档查不到价。此时绝不能让模型自由发挥成「帮你确认下、稍等」这种
                 # 既不报价也不推进的傻话——给一句确定性的反问日期，把话接住。
-                ask_reply = (
-                    "具体是哪天的呀？告诉我日期，"
-                    "我按那天把每个档位的价格挨个报给你。"
-                )
+                ask_reply = str(_fb["ask_day_reply"])
                 logger.info(f"[逐档报价] {message} -> 无日期，反问日期")
                 return {
                     "ok": True,
@@ -1682,10 +1795,28 @@ class AIReplyEngine:
 
         # 每档一行：一是客户看得清，二是 build_template_reply 遇到多行会原样发，
         # 不会把逐档汇总压成「有的，¥X一张」这种只报一档的话术。
-        lines = [f"{day}号各档售价：" if day else "各档售价："]
-        lines += [f"{f}票面 ¥{p}" for f, p in priced]
+        # 抬头/每行格式/缺价后缀全部来自配置；带日期时沿用「20号各档售价：」的旧行为，
+        # 配置里写 {day} 则由老板自己决定日期放哪（这些是配置，不写死在代码里）。
+        header = str(_fb["summary_header"])
+        if "{day}" in header:
+            header = header.replace("{day}", str(day) if day else "")
+        elif day:
+            header = f"{day}号{header}"
+        lines = [header]
+        _line_tpl = str(_fb["price_line"])
+        for _face, _price in priced:
+            try:
+                lines.append(_line_tpl.format(face=_face, price=_price))
+            except (KeyError, IndexError, ValueError):
+                lines.append(
+                    _FACE_BREAKDOWN_DEFAULTS["price_line"].format(
+                        face=_face, price=_price
+                    )
+                )
         if missing:
-            lines.append("/".join(str(f) for f in missing) + "票面暂时没看到")
+            lines.append(
+                "/".join(str(f) for f in missing) + str(_fb["missing_suffix"])
+            )
         reply = "\n".join(lines)
         logger.info(f"[逐档报价] {message} -> {reply}")
         return {

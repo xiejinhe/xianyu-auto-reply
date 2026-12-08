@@ -20,7 +20,12 @@ export interface ItemProfile {
   account_id: string
   item_id: string
   business_type: 'paper' | 'daipai'
+  /** 兼容旧字段；新档案以 ticket_template_id 为准 */
   template_id: string
+  /** 显式绑定的票务模板ID，替代靠标题猜 */
+  ticket_template_id: string
+  /** auto=自有票优先再群票；group_only=只查群；owned_only=只查自有票 */
+  quote_route: 'auto' | 'group_only' | 'owned_only'
   artist: string
   venue: string
   show_dates: string[]
@@ -85,6 +90,8 @@ export const emptyProfile = (accountId = '', itemId = ''): ItemProfile => ({
   item_id: itemId,
   business_type: 'paper',
   template_id: '',
+  ticket_template_id: '',
+  quote_route: 'auto',
   artist: '',
   venue: '',
   show_dates: [],

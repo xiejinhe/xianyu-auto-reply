@@ -140,6 +140,14 @@ const GUARD_META: Array<{ key: GuardKey; label: string; risk: string }> = [
   },
 ]
 
+/** 逐档报价配置字段（这些是配置，不写死在代码里） */
+const FACE_FIELD_META = {
+  ask_day_reply: { label: '没说日期时的反问', hint: '客户没给日期、逐档又查不到价时，原样回这句。' },
+  summary_header: { label: '汇总抬头', hint: '默认「各档售价：」；写 {day} 可自己决定日期放哪，不写就自动加「20号」前缀。' },
+  price_line: { label: '每档格式', hint: '占位符：{face}=票面，{price}=票务算出来的售价。默认 {face}票面 ¥{price}。' },
+  missing_suffix: { label: '没查到价的后缀', hint: '接在没价的票面后面，例如「980票面暂时没看到」。' },
+} as const
+
 const PLACEHOLDERS: Array<{ token: string; label: string }> = [
   { token: '{face}', label: '票面' },
   { token: '{price}', label: '价格' },
@@ -414,6 +422,17 @@ export function SeatRulesPage() {
     setRules((prev) => ({ ...prev, guards: { ...prev.guards, [key]: value } }))
   }
 
+  /** 逐档报价配置：这些是配置，不写死在代码里 */
+  const patchFace = <K extends keyof SeatRules['face_breakdown']>(
+    key: K,
+    value: SeatRules['face_breakdown'][K],
+  ) => {
+    setRules((prev) => ({
+      ...prev,
+      face_breakdown: { ...prev.face_breakdown, [key]: value },
+    }))
+  }
+
   /** 前端校验：报区域只能是三个合法值、模板不能空、词表去空去重 */
   const validate = (candidate: SeatRules): string => {
     for (const key of SOURCE_KEYS) {
@@ -431,6 +450,11 @@ export function SeatRulesPage() {
       const items = candidate.variants[key]
       if (!items || !items.length) {
         return `「${VARIANT_META[key].label}」的开头至少留一套（要直接说正文就写「无」）`
+      }
+    }
+    for (const key of ['ask_day_reply', 'summary_header', 'price_line', 'missing_suffix'] as const) {
+      if (!candidate.face_breakdown[key].trim()) {
+        return `逐档报价的「${FACE_FIELD_META[key].label}」不能为空`
       }
     }
     return ''
@@ -455,6 +479,16 @@ export function SeatRulesPage() {
         acc[key] = parsed.length ? parsed : [...rules.variants[key]]
         return acc
       }, {} as Record<VariantKey, string[]>),
+      face_breakdown: {
+        ...rules.face_breakdown,
+        question_keywords: normalizeWords(rules.face_breakdown.question_keywords),
+        price_keywords: normalizeWords(rules.face_breakdown.price_keywords),
+        vague_words: normalizeWords(rules.face_breakdown.vague_words),
+        ask_day_reply: rules.face_breakdown.ask_day_reply.trim(),
+        summary_header: rules.face_breakdown.summary_header.trim(),
+        price_line: rules.face_breakdown.price_line.trim(),
+        missing_suffix: rules.face_breakdown.missing_suffix.trim(),
+      },
     }
 
     const problem = validate(payload)
@@ -707,6 +741,118 @@ export function SeatRulesPage() {
               <p className="text-[11px] leading-relaxed text-blue-700 dark:text-blue-300">
                 {'{face}'} 票面、{'{price}'} 价格、{'{area}'} 区域、{'{area_note}'} 区域说明 —— 发送前由系统替换成真实值；
                 没配到的档位会回退内置话术，不会没话说。
+              </p>
+            </div>
+          </SectionCard>
+
+          <SectionCard
+            title="逐档报价"
+            desc="客户问「分别是多少钱 / 加多少」时，按票面逐档查价逐档报。词表和话术都是配置，不写死在代码里。"
+          >
+            <div className="flex items-start gap-3">
+              <Switch
+                checked={rules.face_breakdown.enabled}
+                onChange={(v) => patchFace('enabled', v)}
+                disabled={!isAdmin}
+              />
+              <div className="text-sm">
+                <p className="font-medium text-slate-700 dark:text-slate-200">
+                  启用逐档报价
+                  <span className={cn('ml-2 text-[11px] font-normal', rules.face_breakdown.enabled ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400')}>
+                    {rules.face_breakdown.enabled ? '已开启' : '已关闭'}
+                  </span>
+                </p>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                  关掉后回到旧路径：多票面问价由票务反问，不做逐档汇总。
+                </p>
+              </div>
+            </div>
+
+            <div className="grid gap-5 lg:grid-cols-2">
+              <div>
+                <label className="input-label mb-1.5">逐档问句词</label>
+                <WordsInput
+                  words={rules.face_breakdown.question_keywords}
+                  onChange={(next) => patchFace('question_keywords', next)}
+                  placeholder="输入后回车添加，可用逗号一次加多个"
+                  disabled={!isAdmin}
+                />
+                <p className="text-[11px] text-slate-400 mt-1">
+                  「加多少」按老板口径就是问卖价，已默认包含；清空表示不再识别逐档问句。
+                </p>
+              </div>
+              <div>
+                <label className="input-label mb-1.5">价格问句词</label>
+                <WordsInput
+                  words={rules.face_breakdown.price_keywords}
+                  onChange={(next) => patchFace('price_keywords', next)}
+                  placeholder="输入后回车添加，可用逗号一次加多个"
+                  disabled={!isAdmin}
+                />
+                <p className="text-[11px] text-slate-400 mt-1">
+                  和上面的问句词搭配识别；单独写「加多少」也算价格问句。
+                </p>
+              </div>
+            </div>
+
+            <div className="grid gap-4 lg:grid-cols-2">
+              <div>
+                <label className="input-label mb-1.5">{FACE_FIELD_META.ask_day_reply.label}</label>
+                <textarea
+                  value={rules.face_breakdown.ask_day_reply}
+                  onChange={(e) => patchFace('ask_day_reply', e.target.value)}
+                  disabled={!isAdmin}
+                  className="input-ios h-20 resize-none text-sm leading-relaxed"
+                />
+                <p className="text-[11px] text-slate-400 mt-1">{FACE_FIELD_META.ask_day_reply.hint}</p>
+              </div>
+              <div>
+                <label className="input-label mb-1.5">{FACE_FIELD_META.summary_header.label}</label>
+                <input
+                  value={rules.face_breakdown.summary_header}
+                  onChange={(e) => patchFace('summary_header', e.target.value)}
+                  disabled={!isAdmin}
+                  className="input-ios"
+                />
+                <p className="text-[11px] text-slate-400 mt-1">{FACE_FIELD_META.summary_header.hint}</p>
+              </div>
+              <div>
+                <label className="input-label mb-1.5">{FACE_FIELD_META.price_line.label}</label>
+                <input
+                  value={rules.face_breakdown.price_line}
+                  onChange={(e) => patchFace('price_line', e.target.value)}
+                  disabled={!isAdmin}
+                  className="input-ios font-mono text-xs"
+                />
+                <p className="text-[11px] text-slate-400 mt-1">{FACE_FIELD_META.price_line.hint}</p>
+              </div>
+              <div>
+                <label className="input-label mb-1.5">{FACE_FIELD_META.missing_suffix.label}</label>
+                <input
+                  value={rules.face_breakdown.missing_suffix}
+                  onChange={(e) => patchFace('missing_suffix', e.target.value)}
+                  disabled={!isAdmin}
+                  className="input-ios"
+                />
+                <p className="text-[11px] text-slate-400 mt-1">{FACE_FIELD_META.missing_suffix.hint}</p>
+              </div>
+              <div className="lg:col-span-2">
+                <label className="input-label mb-1.5">含糊话术词</label>
+                <WordsInput
+                  words={rules.face_breakdown.vague_words}
+                  onChange={(next) => patchFace('vague_words', next)}
+                  placeholder="输入后回车添加，可用逗号一次加多个"
+                  disabled={!isAdmin}
+                />
+                <p className="text-[11px] text-slate-400 mt-1">
+                  逐档汇总已经给出时，AI 再说这些词就回退汇总原文，不让客户拿着清单却拿不到价。
+                </p>
+              </div>
+            </div>
+            <div className="flex items-start gap-2 rounded-lg bg-blue-50 dark:bg-blue-500/10 border border-blue-100 dark:border-blue-500/20 px-3 py-2">
+              <Info className="w-3.5 h-3.5 mt-0.5 shrink-0 text-blue-500" />
+              <p className="text-[11px] leading-relaxed text-blue-700 dark:text-blue-300">
+                这里改的每一句都会原样发给客户，价格数字仍只来自票务；页面保存后立即生效，不用重启。
               </p>
             </div>
           </SectionCard>

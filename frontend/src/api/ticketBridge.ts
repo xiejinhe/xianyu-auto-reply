@@ -38,6 +38,21 @@ export async function simulateAsk(payload: {
   return post(`${PREFIX}/ask`, payload)
 }
 
+/** 票务系统模板下拉项：name 给人看，_id 才是真正传给后端的模板ID */
+export interface TicketTemplateOption {
+  _id: string
+  name: string
+  keyword?: unknown
+}
+
+/** 走 8089 的票务桥代理，避免前端直连票务 4000 的跨域/token 问题 */
+export async function fetchTicketTemplates(): Promise<TicketTemplateOption[]> {
+  const result = await get<{ ok?: boolean; templates?: TicketTemplateOption[] }>(
+    `${PREFIX}/templates`,
+  )
+  return result?.ok ? (result.templates || []) : []
+}
+
 export interface BridgeLogItem {
   id: number
   createdAt: string | null

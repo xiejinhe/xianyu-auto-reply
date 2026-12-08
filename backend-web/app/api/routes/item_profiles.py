@@ -24,6 +24,12 @@ from app.api.deps import get_current_active_user, get_db_session
 from common.models import ItemProfile, SystemSetting, User, XYAccount
 from common.schemas.common import ApiResponse
 from common.services.item_profile_service import normalize_face_values, normalize_targets
+from common.services.quote_route import (
+    FIELD_LEGACY_TEMPLATE_ID,
+    FIELD_QUOTE_ROUTE,
+    FIELD_TICKET_TEMPLATE_ID,
+    normalize_quote_route,
+)
 
 router = APIRouter(prefix="/item-profiles")
 
@@ -65,6 +71,8 @@ def _data(p: ItemProfile) -> dict:
         "item_id": p.item_id,
         "business_type": p.business_type or "paper",
         "template_id": p.template_id or "",
+        FIELD_TICKET_TEMPLATE_ID: getattr(p, FIELD_TICKET_TEMPLATE_ID, "") or "",
+        FIELD_QUOTE_ROUTE: normalize_quote_route(getattr(p, FIELD_QUOTE_ROUTE, "auto")),
         "artist": p.artist or "",
         "venue": p.venue or "",
         "show_dates": _json_list(p.show_dates),
@@ -105,6 +113,8 @@ class ProfileRequest(BaseModel):
     item_id: str = ""
     business_type: str = Field("paper", description="paper纸质票/daipai代拍")
     template_id: str = ""
+    ticket_template_id: str = ""
+    quote_route: str = Field("auto", description="auto/group_only/owned_only")
     artist: str = ""
     venue: str = ""
     show_dates: list = []
@@ -127,6 +137,13 @@ def _normalize_payload(payload: ProfileRequest) -> dict:
         bt = "paper"
     data = payload.model_dump()
     data["business_type"] = bt
+    # 报价路由：新字段是真相源，老 template_id 继续镜像写一份给旧客户端/旧链路兜底
+    data[FIELD_QUOTE_ROUTE] = normalize_quote_route(data.get(FIELD_QUOTE_ROUTE))
+    tid = str(data.get(FIELD_TICKET_TEMPLATE_ID) or "").strip()[:64]
+    if not tid:
+        tid = str(data.get(FIELD_LEGACY_TEMPLATE_ID) or "").strip()[:64]
+    data[FIELD_TICKET_TEMPLATE_ID] = tid
+    data[FIELD_LEGACY_TEMPLATE_ID] = tid
     # 多商品关联：targets 是真相源，镜像列取第一个，兼容旧查询
     targets = normalize_targets(data.get("targets"), data.get("account_id", ""), data.get("item_id", ""))
     if not targets:

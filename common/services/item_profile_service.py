@@ -134,6 +134,8 @@ def profile_to_dict(p: Optional[ItemProfile]) -> Optional[Dict[str, Any]]:
         "targets": normalize_targets(p.targets, p.account_id, p.item_id),
         "business_type": p.business_type or "paper",
         "template_id": p.template_id or "",
+        "ticket_template_id": getattr(p, "ticket_template_id", "") or "",
+        "quote_route": getattr(p, "quote_route", "auto") or "auto",
         "artist": p.artist or "",
         "venue": p.venue or "",
         "show_dates": p.show_dates or [],

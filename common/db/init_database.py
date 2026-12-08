@@ -2013,7 +2013,9 @@ class DatabaseInitializer:
                 account_id VARCHAR(80) NOT NULL DEFAULT '' COMMENT '首个关联商品账号ID（targets镜像）',
                 item_id VARCHAR(80) NOT NULL DEFAULT '' COMMENT '首个关联商品ID（targets镜像）',
                 business_type VARCHAR(20) NOT NULL DEFAULT 'paper' COMMENT '业务类型：paper纸质票/daipai代拍',
-                template_id VARCHAR(80) DEFAULT '' COMMENT '绑定的票务模板ID',
+                template_id VARCHAR(80) DEFAULT '' COMMENT '兼容旧字段：绑定的票务模板ID',
+                ticket_template_id VARCHAR(64) DEFAULT '' COMMENT '显式绑定的票务模板ID',
+                quote_route VARCHAR(20) DEFAULT 'auto' COMMENT '报价路由：auto/group_only/owned_only',
                 artist VARCHAR(120) DEFAULT '' COMMENT '艺人/演出名',
                 venue VARCHAR(160) DEFAULT '' COMMENT '场馆',
                 show_dates JSON DEFAULT NULL COMMENT '演出日期列表',
@@ -2036,6 +2038,8 @@ class DatabaseInitializer:
         "xy_item_profiles": [
             ("name", "VARCHAR(120) DEFAULT '' COMMENT '档案名称，一份档案可关联多个商品'", "owner_id"),
             ("targets", "JSON DEFAULT NULL COMMENT '关联的账号商品列表 [{account_id,item_id}]'", "name"),
+            ("ticket_template_id", "VARCHAR(64) DEFAULT '' COMMENT '显式绑定的票务模板ID'", "template_id"),
+            ("quote_route", "VARCHAR(20) DEFAULT 'auto' COMMENT '报价路由：auto/group_only/owned_only'", "ticket_template_id"),
         ],
         "xy_keyword_rules": [
             ("location_name", "VARCHAR(255) DEFAULT NULL COMMENT '站外联系方式定位名称'", "image_url"),
@@ -2450,6 +2454,18 @@ class DatabaseInitializer:
                         logger.warning(
                             f"✗ 表 {table_name} 字段 {col_name} 迁移失败: {describe_ddl_error(e)}"
                         )
+
+            # 商品档案：老档案只填了 template_id，迁移后回填到新真相源，避免用户重填
+            try:
+                await conn.execute(text("""
+                    UPDATE xy_item_profiles
+                    SET ticket_template_id = LEFT(template_id, 64)
+                    WHERE template_id IS NOT NULL AND template_id <> ''
+                      AND (ticket_template_id IS NULL OR ticket_template_id = '')
+                """))
+                logger.info("✓ xy_item_profiles: 已将旧 template_id 回填到 ticket_template_id")
+            except Exception as e:
+                logger.warning(f"✗ xy_item_profiles 回填模板ID失败: {describe_ddl_error(e)}")
 
             # xy_users: account_limit 字段允许为空且默认值为空
             try:

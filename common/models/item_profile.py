@@ -49,7 +49,15 @@ class ItemProfile(Base):
     )
 
     # 纸质票：绑定票务模板ID；为空则回退标题关键词猜。代拍类型不需要。
-    template_id: Mapped[str] = mapped_column(String(80), default="", comment="绑定的票务模板ID")
+    template_id: Mapped[str] = mapped_column(String(80), default="", comment="兼容旧字段：绑定的票务模板ID")
+    # 报价路由：ticket_template_id 是新真相源（显式绑定模板，不再靠标题猜），
+    # template_id 保留给旧数据/旧客户端兜底。owned_only 不绑模板、不查群。
+    ticket_template_id: Mapped[str] = mapped_column(
+        String(64), default="", comment="显式绑定的票务模板ID"
+    )
+    quote_route: Mapped[str] = mapped_column(
+        String(20), default="auto", comment="报价路由：auto/group_only/owned_only"
+    )
 
     # 通用事实（给 AI 的「是什么」）
     artist: Mapped[str] = mapped_column(String(120), default="", comment="艺人/演出名")

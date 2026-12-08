@@ -12,6 +12,7 @@
 - 区域词表 / 位置问法词表（页面可增删）
 - 报价与位置问答话术模板（{face} / {price} / {area} 占位）
 - 闸门开关（价格、位置承诺、区域披露、图片价格、编造日期、违禁词、槽位冲突反问）
+- 逐档报价（face_breakdown：问句词、价格词、反问/汇总话术、含糊词）
 """
 from __future__ import annotations
 
@@ -64,6 +65,15 @@ NO_PREFIX_TOKENS = ("无", "（无）", "-", "(无)")
 # VIP/SVIP 是票面档位（且不是所有明星都有），不是客户问句里的区域词。
 # 存量配置的 area_words 里残留过这两个词，读取/保存时一律剔除；其它词表不动。
 LEGACY_TIER_WORDS = frozenset({"vip", "svip"})
+
+# 逐档报价：词表 / 文本字段清单（这些是配置，不是写死在代码里的逻辑）
+FACE_BREAKDOWN_WORD_KEYS = ("question_keywords", "price_keywords", "vague_words")
+FACE_BREAKDOWN_TEXT_KEYS = (
+    "ask_day_reply",
+    "summary_header",
+    "price_line",
+    "missing_suffix",
+)
 
 
 def default_seat_rules() -> dict:
@@ -154,6 +164,24 @@ def default_seat_rules() -> dict:
             "quote": ["有的，", "这个有货，", ""],
             "none": ["这个暂时没有，", "这边暂时没看到，", "说实话，这个暂时没有，"],
             "ask": ["这样，", "跟你说下，", ""],
+        },
+        # 逐档报价：这些是配置，不写死在代码里。
+        # 默认值与改造前的线上行为逐字一致；「加多少」按老板口径 = 问卖价，
+        # 所以同时放进问句词和价格词，单独出现也要识别成价格问句。
+        "face_breakdown": {
+            "enabled": True,
+            "question_keywords": [
+                "分别", "各自", "逐个", "逐档", "每档", "每一档", "各档",
+                "各个", "各是", "都是", "都", "均", "加多少",
+            ],
+            "price_keywords": [
+                "多少钱", "什么价", "什么价位", "价格", "报价", "几块", "几块钱", "加多少",
+            ],
+            "ask_day_reply": "具体是哪天的呀？告诉我日期，我按那天把每个档位的价格挨个报给你。",
+            "summary_header": "各档售价：",
+            "price_line": "{face}票面 ¥{price}",
+            "missing_suffix": "票面暂时没看到",
+            "vague_words": ["帮你确认下", "稍等", "回头看"],
         },
     }
 
@@ -279,6 +307,27 @@ def _as_variants(value: Any) -> dict:
     return out
 
 
+def _as_face_breakdown(value: Any) -> dict:
+    """逐档报价配置：开关 / 三组问法词 / 四段话术（这些是配置，不写死在代码里）。
+
+    词表按通用词表规则去空去重；文本空串回落默认，保证线上不会因为老板清空
+    某个字段就没话说。显式传空数组是有效的（等于关掉对应识别），不被改回默认。
+    """
+    fallback = default_seat_rules()["face_breakdown"]
+    raw = value if isinstance(value, dict) else {}
+    out: dict = {"enabled": _as_bool(raw.get("enabled"), fallback["enabled"])}
+    for key in FACE_BREAKDOWN_WORD_KEYS:
+        out[key] = _as_words(raw.get(key), fallback[key])
+    for key in FACE_BREAKDOWN_TEXT_KEYS:
+        text = raw.get(key)
+        out[key] = (
+            text.strip()[:MAX_TEMPLATE_LEN]
+            if isinstance(text, str) and text.strip()
+            else fallback[key]
+        )
+    return out
+
+
 def _as_sources(value: Any) -> dict:
     fallback = default_seat_rules()["sources"]
     raw = value if isinstance(value, dict) else {}
@@ -344,6 +393,7 @@ def normalize_seat_rules(raw: Any) -> dict:
         "templates": _as_templates(data.get("templates")),
         "guards": _as_guards(data.get("guards")),
         "variants": _as_variants(data.get("variants")),
+        "face_breakdown": _as_face_breakdown(data.get("face_breakdown")),
     }
 
 

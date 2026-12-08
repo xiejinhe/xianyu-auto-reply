@@ -34,7 +34,7 @@ _tpl_cache: dict[str, Any] = {"list": [], "ts": 0.0}
 _tpl_lock = asyncio.Lock()
 
 # 问价结果缓存：同一条消息会先被票务桥查一次、再被 AI 查一次，缓存 45 秒省一次请求
-_ask_cache: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+_ask_cache: dict[tuple[str, str, str, bool], tuple[float, dict[str, Any]]] = {}
 _ASK_CACHE_TTL = 45.0
 
 # 城市/演出常用前缀，匹配明星名时剥掉，避免「香港容祖儿」只认「容祖儿」
@@ -221,6 +221,7 @@ async def ask_ticket(
     template_id: str = "",
     use_cache: bool = True,
     ignore_enabled: bool = False,
+    skip_owned: bool = False,
 ) -> Optional[dict[str, Any]]:
     """问票务系统拿报价。返回 /api/ask 的完整结果，失败返回 None。
 
@@ -229,6 +230,7 @@ async def ask_ticket(
     template_id: 直接指定模板，跳过「按明星名猜模板」。
     use_cache: 沙盒试聊要关掉缓存，否则改完价 45 秒内还看到旧价。
     ignore_enabled: 沙盒试聊用——票务桥没开也要能问价。
+    skip_owned: 报价路由已按商品精确查过自有票时置 True，避免这里再按模板名重复带库存。
     """
     cfg = get_settings()
     if not cfg.ticket_bridge_enabled and not ignore_enabled:
@@ -238,7 +240,9 @@ async def ask_ticket(
     if not q:
         return None
 
-    cache_key = (str(account_id or ""), q)
+    # 缓存键必须带上模板/路由：同一账号不同商品绑不同模板、或自有票路由切换时，
+    # 同一句问价不能拿到另一条链的旧结果。
+    cache_key = (str(account_id or ""), q, str(template_id or ""), bool(skip_owned))
     if use_cache:
         cached = _ask_cache.get(cache_key)
         if cached and time.time() - cached[0] < _ASK_CACHE_TTL:
@@ -278,8 +282,9 @@ async def ask_ticket(
             # 还会让「29号还有票吗」因为多了数字而不再走罗列分支。
             asked = q
 
-            # 自有票库存：闲鱼是主库，问价时带过去，让票务优先报自有票的 salePrice
-            owned = await _load_owned_tickets(account_id, tpl_name)
+            # 自有票库存：闲鱼是主库，问价时带过去，让票务优先报自有票的 salePrice。
+            # 档案配了报价路由时，路由层已按 item_id 精确查过；这里不再按模板名重复带。
+            owned = [] if skip_owned else await _load_owned_tickets(account_id, tpl_name)
             payload = {"templateId": tpl_id, "question": asked, "limit": 15}
             # 位置披露策略：老板在「位置与话术规则」页配的三档，随请求带给票务，
             # 让票务生成兜底文案时也用同一份配置（配置只在一处，不两边各写一份）。

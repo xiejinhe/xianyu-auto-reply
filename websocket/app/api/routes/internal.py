@@ -3252,6 +3252,9 @@ async def ai_preview(request: AIPreviewRequest):
         load_item_profile,
         render_item_knowledge,
     )
+    from common.services.quote_route import (
+        ROUTE_LEGACY, ROUTE_OWNED_ONLY, build_owned_ticket, resolve_quote_route,
+    )
 
     account_id = (request.account_id or "").strip()
     message = (request.message or "").strip()
@@ -3264,6 +3267,16 @@ async def ai_preview(request: AIPreviewRequest):
         item_knowledge = ""
         item_info = {}
         profile = None
+        # 没填商品ID时用手工传的 template_id 初始化，避免 _ask_for_preview 把它冲成空串
+        route_info = {
+            "route": ROUTE_LEGACY,
+            "template_id": str(request.template_id or "").strip(),
+            "owned_tickets": [], "skip_owned": False,
+        }
+
+        # 试聊也按历史补全问句：客户第二句「是哪个区的」「随机就行」没带
+        # 日期票面，不补全票务会自己猜一档，沙盒显示的价和真实发出去的不一样
+        ask_message = engine.expand_question_from_history(request.history, message)
 
         if request.item_id:
             profile = await load_item_profile(session, account_id, request.item_id)
@@ -3277,39 +3290,49 @@ async def ai_preview(request: AIPreviewRequest):
             if is_daipai(profile):
                 # 代拍：价目表自带最低/最高，不查群
                 ticket_quote = build_daipai_ticket(profile, message)
+            else:
+                # 纸质票：档案绑定模板优先于手工传入的 template_id；
+                # 自有票/群票优先级与线上共用同一函数。
+                route_info = await resolve_quote_route(
+                    profile, account_id, request.item_id, ask_message, request.template_id
+                )
 
         if ticket_quote is None:
             hint = str(getattr(profile, "name", "") or "") if profile is not None else ""
-            # 试聊也按历史补全问句：客户第二句「是哪个区的」「随机就行」没带
-            # 日期票面，不补全票务会自己猜一档，沙盒显示的价和真实发出去的不一样
-            ask_message = engine.expand_question_from_history(request.history, message)
-            asked = await ask_ticket(
-                ask_message,
-                quote_hint=hint,
-                account_id=account_id,
-                template_id=request.template_id,
-                use_cache=False,     # 试聊要看到最新价，不许吃 45 秒缓存
-                ignore_enabled=True,  # 票务桥没开也能试
-            )
-            if asked and asked.get("ok"):
-                ticket_quote = asked
-            # 客户问「分别是多少钱」时，票务看到多个票面只会返回 maybe；
-            # 从上一轮清单抽票面逐档查价，沙盒和线上共用引擎里的同一函数。
-            # 必须放在 if asked 之外：没填模板ID时首轮 ask_ticket 认不出明星返回 None，
-            # 但逐档查价可以从历史清单抽票面自己认，不能因为首轮失败就跳过。
-            breakdown = await engine.maybe_breakdown_face_prices(
-                message,
-                request.history,
-                ask_fn=ask_ticket,
-                baseline_quote=ticket_quote,
-                hint=hint,
-                account_id=account_id,
-                template_id=request.template_id,
-                use_cache=False,
-                ignore_enabled=True,
-            )
-            if breakdown:
-                ticket_quote = breakdown
+            if route_info["owned_tickets"]:
+                ticket_quote = build_owned_ticket(route_info["owned_tickets"], ask_message)
+            elif route_info["route"] == ROUTE_OWNED_ONLY:
+                ticket_quote = {"_no_source": True, "_from": "owned_only_no_match"}
+            else:
+                async def _ask_for_preview(q: str, **kw):
+                    kw["template_id"] = route_info["template_id"]
+                    kw["skip_owned"] = route_info["skip_owned"]
+                    kw.setdefault("use_cache", False)      # 试聊要看最新价
+                    kw.setdefault("ignore_enabled", True)  # 票务桥没开也能试
+                    return await ask_ticket(q, **kw)
+
+                asked = await _ask_for_preview(
+                    ask_message, quote_hint=hint, account_id=account_id
+                )
+                if asked and asked.get("ok"):
+                    ticket_quote = asked
+                # 客户问「分别是多少钱」时，票务看到多个票面只会返回 maybe；
+                # 从上一轮清单抽票面逐档查价，沙盒和线上共用引擎里的同一函数。
+                # 必须放在 if asked 之外：没填模板ID时首轮 ask_ticket 认不出明星返回 None，
+                # 但逐档查价可以从历史清单抽票面自己认，不能因为首轮失败就跳过。
+                breakdown = await engine.maybe_breakdown_face_prices(
+                    message,
+                    request.history,
+                    ask_fn=_ask_for_preview,
+                    baseline_quote=ticket_quote,
+                    hint=hint,
+                    account_id=account_id,
+                    template_id=route_info["template_id"],
+                    use_cache=False,
+                    ignore_enabled=True,
+                )
+                if breakdown:
+                    ticket_quote = breakdown
 
         result = await engine.preview_reply(
             cookie_id=account_id,
@@ -3324,6 +3347,7 @@ async def ai_preview(request: AIPreviewRequest):
 
     tq = ticket_quote or {}
     result["ticket"] = {
+        "quote_route": route_info["route"],
         "level": tq.get("level") or "",
         "reply": tq.get("reply") or tq.get("answer") or "",
         "template": tq.get("matched_template") or "",

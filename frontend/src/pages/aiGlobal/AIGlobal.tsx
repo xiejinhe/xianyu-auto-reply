@@ -13,6 +13,8 @@ import {
   uploadGlobalRules,
   type CookieOption, type GlobalAIConfig, type PendingConfirm, type PreviewResult,
 } from '@/api/aiGlobal'
+import { fetchTicketTemplates, type TicketTemplateOption } from '@/api/ticketBridge'
+import { itemOptions, type ItemOption } from '@/api/itemProfiles'
 import { ConfirmModal } from '@/components/common/ConfirmModal'
 import { useUIStore } from '@/store/uiStore'
 
@@ -100,6 +102,8 @@ export function AIGlobal() {
 
   // 沙盒试聊：你当客户，它按线上同一条链路回话，但不发给任何人
   const [pvAccounts, setPvAccounts] = useState<CookieOption[]>([])
+  const [pvTemplates, setPvTemplates] = useState<TicketTemplateOption[]>([])
+  const [pvItemOptions, setPvItemOptions] = useState<ItemOption[]>([])
   const [pvCases, setPvCases] = useState<Array<Record<string, any>>>([])
   const [pvAccount, setPvAccount] = useState('2207900297890')
   const [pvTemplateId, setPvTemplateId] = useState('')
@@ -156,6 +160,12 @@ export function AIGlobal() {
         if (rows?.length && !rows.some((r) => r.id === pvAccount)) setPvAccount(rows[0].id)
       })
       .catch(() => undefined)
+  }, [])
+
+  // 沙盒试聊的两个下拉：选名字就行，不用手填 ID
+  useEffect(() => {
+    fetchTicketTemplates().then(setPvTemplates).catch(() => setPvTemplates([]))
+    itemOptions().then(setPvItemOptions).catch(() => setPvItemOptions([]))
   }, [])
 
   useEffect(() => {
@@ -278,6 +288,21 @@ export function AIGlobal() {
       setSending(false)
     }
   }
+
+  // 商品下拉优先只看当前试聊账号；该账号没商品时退回全部，避免老板面对空下拉
+  const accountItems = pvItemOptions.filter((o) => o.account_id === pvAccount)
+  const seenItemIds = new Set<string>()
+  const itemChoices = (accountItems.length ? accountItems : pvItemOptions).filter((o) => {
+    if (!o.item_id || seenItemIds.has(o.item_id)) return false
+    seenItemIds.add(o.item_id)
+    return true
+  })
+  const seenTemplateIds = new Set<string>()
+  const templateChoices = pvTemplates.filter((t) => {
+    if (!t._id || seenTemplateIds.has(t._id)) return false
+    seenTemplateIds.add(t._id)
+    return true
+  })
 
   return (
     <div className="space-y-5 p-6 max-w-6xl mx-auto">
@@ -657,14 +682,34 @@ export function AIGlobal() {
             )}
           </div>
           <div className="space-y-1">
-            <label className="text-[11px] font-medium text-slate-600 dark:text-slate-300">票务模板ID（可不填）</label>
-            <input value={pvTemplateId} onChange={(e) => setPvTemplateId(e.target.value)}
-              className="input-ios w-full text-xs" placeholder="不填就按问题自动认明星" />
+            <label className="text-[11px] font-medium text-slate-600 dark:text-slate-300">票务模板（可不填，选名字即可）</label>
+            <select value={pvTemplateId} onChange={(e) => setPvTemplateId(e.target.value)}
+              className="input-ios w-full text-xs">
+              <option value="">不填 / 自动按问题认明星</option>
+              {templateChoices.map((t) => (
+                <option key={t._id} value={t._id}>{t.name || t._id}</option>
+              ))}
+              {pvTemplateId && !templateChoices.some((t) => t._id === pvTemplateId) && (
+                <option value={pvTemplateId}>{pvTemplateId}（当前值，已不在列表）</option>
+              )}
+            </select>
+            <p className="text-[10px] text-slate-400">选模板名字，不用手填 ID；留空就按问题自动认明星。</p>
           </div>
           <div className="space-y-1">
-            <label className="text-[11px] font-medium text-slate-600 dark:text-slate-300">商品ID（可不填）</label>
-            <input value={pvItemId} onChange={(e) => setPvItemId(e.target.value)}
-              className="input-ios w-full text-xs" placeholder="填了才带商品档案；代拍会走价目表" />
+            <label className="text-[11px] font-medium text-slate-600 dark:text-slate-300">商品（可不填，选标题即可）</label>
+            <select value={pvItemId} onChange={(e) => setPvItemId(e.target.value)}
+              className="input-ios w-full text-xs">
+              <option value="">不填 / 自动</option>
+              {itemChoices.map((o) => (
+                <option key={`${o.account_id}:${o.item_id}`} value={o.item_id}>
+                  {o.title || o.item_id}
+                </option>
+              ))}
+              {pvItemId && !itemChoices.some((o) => o.item_id === pvItemId) && (
+                <option value={pvItemId}>{pvItemId}（当前值，已不在列表）</option>
+              )}
+            </select>
+            <p className="text-[10px] text-slate-400">默认只列当前试聊账号的商品；填了才带商品档案，代拍会走价目表。</p>
           </div>
         </div>
 

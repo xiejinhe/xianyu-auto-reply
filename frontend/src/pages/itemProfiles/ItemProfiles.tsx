@@ -22,6 +22,12 @@ import { getApiErrorMessage } from '@/utils/request'
 
 const ROUNDS = ['一开', '二开', '三开']
 const SEATS = ['单机', '二连', '三连', '四连']
+/** 报价来源：自有票命中优先于群票；owned_only 不绑模板、不查群 */
+const QUOTE_ROUTES: Array<{ value: 'auto' | 'group_only' | 'owned_only'; label: string; desc: string }> = [
+  { value: 'auto', label: '自有票优先 → 群票', desc: '自有票命中报 sale_price，没命中再按模板查群' },
+  { value: 'group_only', label: '仅群票', desc: '只按绑定的模板查群，不读自有票' },
+  { value: 'owned_only', label: '仅自有票', desc: '只按商品精确匹配自有票，不查群、不用绑模板' },
+]
 /** 区域候选；代拍绝大多数按内场/看台定价，VIP/SVIP 这类少数情况也能填 */
 const AREAS = ['内场', '看台', 'VIP', 'SVIP']
 
@@ -174,6 +180,12 @@ export function ItemProfiles() {
 
   const update = <K extends keyof ItemProfile>(key: K, value: ItemProfile[K]) => {
     setForm(prev => ({ ...prev, [key]: value }))
+    setDirty(true)
+  }
+
+  /** 模板ID新字段是真相源，同时镜像旧字段给老链路/老客户端兜底 */
+  const setTicketTemplate = (value: string) => {
+    setForm(prev => ({ ...prev, ticket_template_id: value, template_id: value }))
     setDirty(true)
   }
 
@@ -710,13 +722,31 @@ export function ItemProfiles() {
                 </Card>
               </>
             ) : (
-              <Card title="绑定票务模板" icon={<Link2 className="w-4 h-4 text-blue-500" />}>
-                <Field label="票务模板" hint="绑定后不用靠标题猜艺人">
-                  <select className="input-ios w-full text-xs" value={form.template_id} onChange={e => update('template_id', e.target.value)}>
-                    <option value="">不绑定（按标题自动识别）</option>
-                    {templates.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
-                  </select>
-                </Field>
+              <Card title="票务模板与报价来源" icon={<Link2 className="w-4 h-4 text-blue-500" />}>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <Field label="报价来源" hint={QUOTE_ROUTES.find(r => r.value === (form.quote_route || 'auto'))?.desc}>
+                    <select className="input-ios w-full text-xs" value={form.quote_route || 'auto'}
+                      onChange={e => update('quote_route', e.target.value as ItemProfile['quote_route'])}>
+                      {QUOTE_ROUTES.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
+                    </select>
+                  </Field>
+                  <Field label="票务模板ID"
+                    hint={form.quote_route === 'owned_only'
+                      ? '仅自有票不用绑定模板，也不查群'
+                      : '模板ID，可在票务系统复制；留空则按标题自动识别（已配的旧值会继续生效）'}>
+                    <input className="input-ios w-full text-xs" list="item-profile-ticket-template-options"
+                      value={form.ticket_template_id || form.template_id || ''}
+                      disabled={form.quote_route === 'owned_only'}
+                      onChange={e => setTicketTemplate(e.target.value)}
+                      placeholder="留空=按标题自动识别" />
+                    <datalist id="item-profile-ticket-template-options">
+                      {templates.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+                    </datalist>
+                  </Field>
+                </div>
+                <p className="text-[11px] text-slate-400">
+                  优先级：自有票命中 &gt; 群票 &gt; 没有。auto / group_only 下模板ID精确指定查哪场，不再靠商品标题猜艺人。
+                </p>
               </Card>
             )}
 

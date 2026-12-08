@@ -8,7 +8,9 @@
      templates.{group_quote_no_area, group_quote_with_area, daipai_quote,
                 position_ask_searchable, position_ask_locked, seat_rewrite},
      guards.{price, seat_promise, area_disclosure, image_price, invented_day,
-             banned_words, slot_conflict_clarify, face_price_breakdown}}
+             banned_words, slot_conflict_clarify, face_price_breakdown},
+     face_breakdown.{enabled, question_keywords, price_keywords, ask_day_reply,
+                     summary_header, price_line, missing_suffix, vague_words}}
 
 本模块只做两件事：
 1. 轻量读取配置（get_seat_rules / refresh_seat_rules）：延迟 import rule_config，
@@ -62,6 +64,14 @@ TEMPLATE_KEYS = (
     "position_ask_searchable",
     "position_ask_locked",
     "seat_rewrite",
+)
+# 逐档报价字段（与 rule_config.py 同步；这些是配置，不写死在代码里）
+FACE_BREAKDOWN_WORD_KEYS = ("question_keywords", "price_keywords", "vague_words")
+FACE_BREAKDOWN_TEXT_KEYS = (
+    "ask_day_reply",
+    "summary_header",
+    "price_line",
+    "missing_suffix",
 )
 
 # 缓存 TTL：30-60 秒，避免每条客户消息都去查一次库
@@ -132,6 +142,22 @@ _FALLBACK_RULES: Dict[str, Any] = {
         "banned_words": True,
         "slot_conflict_clarify": True,
         "face_price_breakdown": True,
+    },
+    # 逐档报价兜底：与 rule_config.default_seat_rules() 同值，仅 rule_config 不可用时用。
+    "face_breakdown": {
+        "enabled": True,
+        "question_keywords": [
+            "分别", "各自", "逐个", "逐档", "每档", "每一档", "各档",
+            "各个", "各是", "都是", "都", "均", "加多少",
+        ],
+        "price_keywords": [
+            "多少钱", "什么价", "什么价位", "价格", "报价", "几块", "几块钱", "加多少",
+        ],
+        "ask_day_reply": "具体是哪天的呀？告诉我日期，我按那天把每个档位的价格挨个报给你。",
+        "summary_header": "各档售价：",
+        "price_line": "{face}票面 ¥{price}",
+        "missing_suffix": "票面暂时没看到",
+        "vague_words": ["帮你确认下", "稍等", "回头看"],
     },
 }
 
@@ -226,6 +252,22 @@ def _fallback_normalize(raw: Any) -> Dict[str, Any]:
     out["guards"] = {
         key: _truthy(guards.get(key, base["guards"][key])) for key in GUARD_KEYS
     }
+    # 逐档报价兜底规整：与 rule_config._as_face_breakdown 同口径。
+    raw_fb = raw.get("face_breakdown") if isinstance(raw.get("face_breakdown"), dict) else {}
+    fb_base = base["face_breakdown"]
+    face_breakdown: Dict[str, Any] = {
+        "enabled": _truthy(raw_fb.get("enabled", fb_base["enabled"]))
+    }
+    for key in FACE_BREAKDOWN_WORD_KEYS:
+        face_breakdown[key] = _as_words(raw_fb.get(key), fb_base[key])
+    for key in FACE_BREAKDOWN_TEXT_KEYS:
+        value = raw_fb.get(key)
+        face_breakdown[key] = (
+            value.strip()[:2000]
+            if isinstance(value, str) and value.strip()
+            else fb_base[key]
+        )
+    out["face_breakdown"] = face_breakdown
     return out
 
 
@@ -279,7 +321,10 @@ def _rules_from(settings: Any) -> Any:
         raw = settings.get("seat_rules")
         if isinstance(raw, (dict, str, bytes, bytearray, list)):
             return raw
-    if any(key in settings for key in ("sources", "templates", "guards", "area_words")):
+    if any(
+        key in settings
+        for key in ("sources", "templates", "guards", "area_words", "face_breakdown")
+    ):
         return settings
     return None
 
