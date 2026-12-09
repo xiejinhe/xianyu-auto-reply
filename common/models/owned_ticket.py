@@ -40,6 +40,7 @@ class OwnedTicket(TimestampMixin, Base):
     face_value: Mapped[int] = mapped_column(Integer, default=0, comment="票面值（数字）")
     section: Mapped[str] = mapped_column(String(80), default="", comment="区域（如 内场 / 3区）")
     row: Mapped[str] = mapped_column(String(80), default="", comment="排位（如 3排 / 前5排）")
+    seat_no: Mapped[str] = mapped_column(String(80), default="", comment="座位号（如 88 / A排12座）")
 
     cost_price: Mapped[int] = mapped_column(Integer, default=0, comment="拿货价")
     sale_price: Mapped[int] = mapped_column(Integer, default=0, comment="对客售价（优先报这个价）")

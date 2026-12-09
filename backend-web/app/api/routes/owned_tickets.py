@@ -45,6 +45,7 @@ def _data(t: OwnedTicket) -> dict:
         "face_value": t.face_value or 0,
         "section": t.section or "",
         "row": t.row or "",
+        "seat_no": t.seat_no or "",
         "cost_price": t.cost_price or 0,
         "sale_price": t.sale_price or 0,
         "qty": t.qty or 0,
@@ -64,6 +65,7 @@ class OwnedTicketRequest(BaseModel):
     face_value: int = 0
     section: str = ""
     row: str = ""
+    seat_no: str = ""
     cost_price: int = 0
     sale_price: int = Field(0, ge=0, description="对客售价")
     qty: int = Field(1, ge=0, description="库存张数")
@@ -129,6 +131,7 @@ async def create_owned_ticket(
         face_value=_num(req.face_value),
         section=(req.section or "").strip(),
         row=(req.row or "").strip(),
+        seat_no=(req.seat_no or "").strip(),
         cost_price=_num(req.cost_price),
         sale_price=_num(req.sale_price),
         qty=max(1, _num(req.qty, 1)),
@@ -159,6 +162,7 @@ async def update_owned_ticket(
         "account_id": (req.account_id or "").strip(), "template_name": (req.template_name or "").strip(),
         "day": (req.day or "").strip(), "tier": (req.tier or "").strip(),
         "section": (req.section or "").strip(), "row": (req.row or "").strip(),
+        "seat_no": (req.seat_no or "").strip(),
         "item_id": (req.item_id or "").strip(), "note": (req.note or "").strip(),
         "face_value": _num(req.face_value), "cost_price": _num(req.cost_price),
         "sale_price": _num(req.sale_price), "qty": max(0, _num(req.qty)),
@@ -266,6 +270,7 @@ async def import_commit(
                 face_value=_num(row.face_value),
                 section=(row.section or "").strip(),
                 row=(row.row or "").strip(),
+                seat_no=(row.seat_no or "").strip(),
                 cost_price=_num(row.cost_price),
                 # 自有票 markup=0：售价直接用表格值
                 sale_price=_num(row.sale_price),

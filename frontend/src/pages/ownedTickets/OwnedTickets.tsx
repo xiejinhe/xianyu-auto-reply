@@ -6,7 +6,7 @@
  * 与微信数据解耦：不接票务/微信行情也能管库存、卖票自动扣减。
  */
 import { useState, useEffect } from 'react'
-import { RefreshCw, Plus, Ticket, PackagePlus, Trash2, Pencil, FileSpreadsheet } from 'lucide-react'
+import { RefreshCw, Plus, Ticket, PackagePlus, Trash2, Pencil, FileSpreadsheet, Search, Tag } from 'lucide-react'
 import {
   listOwnedTickets, createOwnedTicket, updateOwnedTicket,
   deleteOwnedTicket, restockOwnedTicket, importPreview, importCommit,
@@ -18,6 +18,13 @@ import { Select } from '@/components/common/Select'
 import { ConfirmModal } from '@/components/common/ConfirmModal'
 import { getApiErrorMessage } from '@/utils/request'
 
+// 座位号已提升为自有票独立字段；基础接口类型定义在 api 层，这里按模块 augment 补齐，
+// 使本页可以直接使用 t.seat_no（不改其它文件）。
+declare module '@/api/ownedTickets' {
+  interface OwnedTicket { seat_no: string }
+  interface OwnedTicketInput { seat_no?: string }
+}
+
 type FormState = {
   account_id: string
   template_name: string
@@ -26,6 +33,7 @@ type FormState = {
   face_value: string
   section: string
   row: string
+  seat_no: string
   cost_price: string
   sale_price: string
   qty: string
@@ -35,7 +43,7 @@ type FormState = {
 
 const emptyForm = (accountId: string): FormState => ({
   account_id: accountId, template_name: '', day: '', tier: '', face_value: '',
-  section: '', row: '', cost_price: '', sale_price: '', qty: '1', item_id: '', note: '',
+  section: '', row: '', seat_no: '', cost_price: '', sale_price: '', qty: '1', item_id: '', note: '',
 })
 
 export function OwnedTickets() {
@@ -53,6 +61,13 @@ export function OwnedTickets() {
   const [selectedIds, setSelectedIds] = useState<number[]>([])
   const [batchDeleting, setBatchDeleting] = useState(false)
   const [batchConfirmOpen, setBatchConfirmOpen] = useState(false)
+  // 搜索只影响列表展示，不清空已勾选；全选只作用于当前搜索结果
+  const [search, setSearch] = useState('')
+  // 批量改价：输入新售价 -> 二次确认 -> 逐条调用单条更新接口（只改售价，不删除）
+  const [priceOpen, setPriceOpen] = useState(false)
+  const [newPrice, setNewPrice] = useState('')
+  const [priceConfirmOpen, setPriceConfirmOpen] = useState(false)
+  const [batchPricing, setBatchPricing] = useState(false)
   // 批量导入表格：解析在后端完成，这里只保存预览结果
   const [importOpen, setImportOpen] = useState(false)
   const [importAccount, setImportAccount] = useState('')
@@ -97,7 +112,7 @@ export function OwnedTickets() {
     setForm({
       account_id: t.account_id || '', template_name: t.template_name || '', day: t.day,
       tier: t.tier, face_value: String(t.face_value || ''), section: t.section,
-      row: t.row, cost_price: String(t.cost_price || ''), sale_price: String(t.sale_price || ''),
+      row: t.row, seat_no: t.seat_no || '', cost_price: String(t.cost_price || ''), sale_price: String(t.sale_price || ''),
       qty: String(t.qty), item_id: t.item_id, note: t.note,
     })
     setModalOpen(true)
@@ -114,6 +129,7 @@ export function OwnedTickets() {
         account_id: form.account_id, template_name: form.template_name.trim(),
         day: form.day.trim(), tier: form.tier.trim(), face_value: Number(form.face_value) || 0,
         section: form.section.trim(), row: form.row.trim(),
+        seat_no: form.seat_no.trim(),
         cost_price: Number(form.cost_price) || 0, sale_price: Number(form.sale_price) || 0,
         qty: Number(form.qty) || 1, status: (editing?.status || 'available') as 'available' | 'sold',
         item_id: form.item_id.trim(), note: form.note.trim(),
@@ -167,6 +183,50 @@ export function OwnedTickets() {
       type: failed ? 'error' : 'success',
       message: failed ? `已删除 ${ok} 条，${failed} 条删除失败` : `已删除 ${ok} 条`,
     })
+    await load()
+  }
+
+  const doBatchPrice = async () => {
+    const targets = tickets.filter((t) => selectedIds.includes(t.id))
+    const priceText = newPrice.trim()
+    if (!targets.length || !/^\d+$/.test(priceText)) { setPriceConfirmOpen(false); return }
+    const price = Number(priceText)
+    if (!Number.isSafeInteger(price)) {
+      setPriceConfirmOpen(false)
+      addToast({ type: 'error', message: '售价数字过大，请重新输入' })
+      return
+    }
+    setBatchPricing(true)
+    let ok = 0
+    const failures: string[] = []
+    for (const t of targets) {
+      const label = String(t.template_name || t.day || t.id)
+      try {
+        // 单条更新接口要求完整 payload：其余字段用原值回填，只覆盖 sale_price
+        const r = await updateOwnedTicket(t.id, {
+          account_id: t.account_id, template_name: t.template_name, day: t.day, tier: t.tier,
+          face_value: t.face_value, section: t.section, row: t.row, seat_no: t.seat_no, cost_price: t.cost_price,
+          sale_price: price, qty: t.qty, status: t.status, item_id: t.item_id, note: t.note,
+        })
+        if (r.success) ok += 1
+        else failures.push(`${label}：${r.message || '更新失败'}`)
+      } catch (e) {
+        failures.push(`${label}：${getApiErrorMessage(e, '更新失败')}`)
+      }
+    }
+    setBatchPricing(false)
+    setPriceConfirmOpen(false)
+    setPriceOpen(false)
+    setNewPrice('')
+    setSelectedIds([])
+    if (failures.length) {
+      addToast({
+        type: 'error',
+        message: `改价完成：成功 ${ok} 条，失败 ${failures.length} 条（${failures.slice(0, 3).join('；')}${failures.length > 3 ? ` 等 ${failures.length} 条` : ''}）`,
+      })
+    } else {
+      addToast({ type: 'success', message: `已将 ${ok} 条票售价改为 ¥${price}` })
+    }
     await load()
   }
 
@@ -251,6 +311,14 @@ export function OwnedTickets() {
     ...accounts.map((a) => ({ value: a.id, label: a.remark ? `${a.remark}（${a.id}）` : a.id })),
   ]
 
+  // 明星名没有独立字段，实际落在备注名 / 票档 / 备注里，一并纳入模糊搜索
+  const keyword = search.trim().toLowerCase()
+  const filteredTickets = keyword
+    ? tickets.filter((t) => [t.template_name, t.day, t.face_value, t.tier, t.section, t.row, t.seat_no, t.note]
+      .some((v) => String(v ?? '').toLowerCase().includes(keyword)))
+    : tickets
+  const priceInvalid = newPrice.trim() === '' || !/^\d+$/.test(newPrice.trim())
+
   return (
     <div className="page-container space-y-4">
       <div className="flex items-center justify-between">
@@ -273,6 +341,15 @@ export function OwnedTickets() {
           <button onClick={openImport} className="btn-ios-secondary flex items-center gap-1.5">
             <FileSpreadsheet className="w-4 h-4" /> 批量导入表格
           </button>
+          {selectedIds.length > 0 && (
+            <button
+              onClick={() => { setNewPrice(''); setPriceOpen(true) }}
+              disabled={batchPricing}
+              className="btn-ios-primary flex items-center gap-1.5 disabled:opacity-50"
+            >
+              <Tag className="w-4 h-4" /> 批量改价（{selectedIds.length}）
+            </button>
+          )}
           <button
             onClick={() => setBatchConfirmOpen(true)}
             disabled={!selectedIds.length || batchDeleting}
@@ -288,7 +365,19 @@ export function OwnedTickets() {
         <div className="w-64">
           <Select options={accountOptions} value={selectedAccount} onChange={setSelectedAccount} />
         </div>
-        <span className="text-sm text-slate-400">共 {tickets.length} 条库存</span>
+        <div className="relative w-80">
+          <Search className="w-4 h-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="搜明星 / 备注名 / 日期 / 票面 / 区域 / 座位号 / 备注"
+            aria-label="搜索自有票"
+            className="w-full pl-8 pr-3 py-1.5 text-sm rounded border border-slate-200 dark:border-slate-700 bg-transparent"
+          />
+        </div>
+        <span className="text-sm text-slate-400">
+          {keyword ? `命中 ${filteredTickets.length} 条 / 共 ${tickets.length} 条` : `共 ${tickets.length} 条库存`}
+        </span>
       </div>
 
       <div className="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 overflow-x-auto">
@@ -298,9 +387,14 @@ export function OwnedTickets() {
               <th className="px-3 py-2.5">
                 <input
                   type="checkbox"
-                  aria-label="全选本页库存"
-                  checked={tickets.length > 0 && selectedIds.length === tickets.length}
-                  onChange={(e) => setSelectedIds(e.target.checked ? tickets.map((t) => t.id) : [])}
+                  aria-label="全选当前搜索结果"
+                  checked={filteredTickets.length > 0 && filteredTickets.every((t) => selectedIds.includes(t.id))}
+                  onChange={(e) => setSelectedIds((ids) => {
+                    const visibleIds = filteredTickets.map((t) => t.id)
+                    return e.target.checked
+                      ? Array.from(new Set([...ids, ...visibleIds]))
+                      : ids.filter((id) => !visibleIds.includes(id))
+                  })}
                 />
               </th>
               <th className="px-3 py-2.5">归属</th>
@@ -318,9 +412,11 @@ export function OwnedTickets() {
           <tbody>
             {loading ? (
               <tr><td colSpan={11} className="px-3 py-8 text-center text-slate-400">加载中...</td></tr>
-            ) : tickets.length === 0 ? (
-              <tr><td colSpan={11} className="px-3 py-8 text-center text-slate-400">还没有自有票，点"添加票"开始</td></tr>
-            ) : tickets.map((t) => (
+            ) : filteredTickets.length === 0 ? (
+              <tr><td colSpan={11} className="px-3 py-8 text-center text-slate-400">
+                {keyword ? '没有匹配的票，换个关键词试试' : '还没有自有票，点"添加票"开始'}
+              </td></tr>
+            ) : filteredTickets.map((t) => (
               <tr key={t.id} className="border-t border-slate-100 dark:border-slate-700">
                 <td className="px-3 py-2.5">
                   <input
@@ -338,7 +434,7 @@ export function OwnedTickets() {
                 <td className="px-3 py-2.5">{t.template_name || '—'}</td>
                 <td className="px-3 py-2.5">{t.day || '—'}</td>
                 <td className="px-3 py-2.5">{t.tier || '—'}</td>
-                <td className="px-3 py-2.5">{[t.section, t.row].filter(Boolean).join(' / ') || '—'}</td>
+                <td className="px-3 py-2.5">{[t.section, t.row, t.seat_no].filter(Boolean).join(' / ') || '—'}</td>
                 <td className="px-3 py-2.5">¥{t.cost_price}</td>
                 <td className="px-3 py-2.5 font-medium text-emerald-600">¥{t.sale_price}</td>
                 <td className="px-3 py-2.5">{t.qty}</td>
@@ -392,6 +488,8 @@ export function OwnedTickets() {
                 <input value={form.section} onChange={(e) => set('section', e.target.value)} placeholder="如 内场 / 3区" className="mt-1 w-full px-2 py-1.5 text-sm rounded border border-slate-200 dark:border-slate-700 bg-transparent" /></label>
               <label className="block"><span className="text-xs text-slate-500">排位</span>
                 <input value={form.row} onChange={(e) => set('row', e.target.value)} placeholder="如 3排 / 前5排" className="mt-1 w-full px-2 py-1.5 text-sm rounded border border-slate-200 dark:border-slate-700 bg-transparent" /></label>
+              <label className="block"><span className="text-xs text-slate-500">座位号</span>
+                <input value={form.seat_no} onChange={(e) => set('seat_no', e.target.value)} placeholder="如 88 / 12座" className="mt-1 w-full px-2 py-1.5 text-sm rounded border border-slate-200 dark:border-slate-700 bg-transparent" /></label>
               <label className="block"><span className="text-xs text-slate-500">拿货价</span>
                 <input type="number" value={form.cost_price} onChange={(e) => set('cost_price', e.target.value)} className="mt-1 w-full px-2 py-1.5 text-sm rounded border border-slate-200 dark:border-slate-700 bg-transparent" /></label>
               <label className="block"><span className="text-xs text-slate-500">对客售价（必填）</span>
@@ -420,7 +518,7 @@ export function OwnedTickets() {
             </div>
             <div className="modal-body space-y-3">
               <p className="text-xs text-slate-500">
-                支持 Excel/CSV，按 日期/价位/区域/排数/座位/数量/售价/结算价 列；座位会写进备注。
+                支持 Excel/CSV，按 日期/价位/区域/排数/座位/数量/售价/结算价 列；座位会写入独立的座位号字段。
               </p>
               <div className="grid grid-cols-2 gap-3">
                 <label className="block"><span className="text-xs text-slate-500">归属账号（选填，留空=公共池）</span>
@@ -544,6 +642,54 @@ export function OwnedTickets() {
         </div>
       )}
 
+      {priceOpen && (
+        <div className="modal-overlay">
+          <div className="modal-content max-w-md">
+            <div className="modal-header">
+              <h2 className="modal-title">批量改价（{selectedIds.length} 条）</h2>
+              <button onClick={() => setPriceOpen(false)} className="modal-close">×</button>
+            </div>
+            <div className="modal-body space-y-3">
+              <p className="text-xs text-slate-500">
+                将选中的 {selectedIds.length} 条票的对客售价统一改为新价格；只改售价，不删除票。
+              </p>
+              <label className="block">
+                <span className="text-xs text-slate-500">新售价（整数，≥0）</span>
+                <input
+                  type="number"
+                  min={0}
+                  step={1}
+                  value={newPrice}
+                  onChange={(e) => setNewPrice(e.target.value)}
+                  placeholder="如 580"
+                  className="mt-1 w-full px-2 py-1.5 text-sm rounded border border-slate-200 dark:border-slate-700 bg-transparent"
+                />
+              </label>
+              {priceInvalid && newPrice !== '' && (
+                <p className="text-xs text-red-500">请输入 ≥0 的整数</p>
+              )}
+            </div>
+            <div className="modal-footer">
+              <button onClick={() => setPriceOpen(false)} className="btn-ios-secondary" disabled={batchPricing}>取消</button>
+              <button
+                onClick={() => { if (!priceInvalid) setPriceConfirmOpen(true) }}
+                disabled={priceInvalid || batchPricing}
+                className="btn-ios-primary"
+              >下一步 · 确认改价</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <ConfirmModal
+        isOpen={priceConfirmOpen}
+        title="确认批量改价"
+        message={`确定把选中的 ${selectedIds.length} 条票的对客售价统一改为 ¥${newPrice.trim()} 吗？只改售价，会逐条执行。`}
+        confirmText="确认改价"
+        loading={batchPricing}
+        onConfirm={doBatchPrice}
+        onCancel={() => setPriceConfirmOpen(false)}
+      />
       <ConfirmModal
         isOpen={!!deleteTarget}
         title="删除自有票"

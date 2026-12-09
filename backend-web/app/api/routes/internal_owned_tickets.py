@@ -30,8 +30,8 @@ router = APIRouter(prefix="/internal/owned-tickets", tags=["内部接口-自有�
 # 复用闲鱼自有票自己的序列化函数，保证字段完全一致（本文件不改 owned_tickets.py）
 from .owned_tickets import _data as owned_ticket_data  # noqa: E402
 
-UPDATABLE_FIELDS = ("status", "sale_price", "qty", "note")
-ALLOWED_BODY_FIELDS = {"status", "sale_price", "qty", "note", "operator", "reason"}
+UPDATABLE_FIELDS = ("status", "sale_price", "qty", "note", "seat_no")
+ALLOWED_BODY_FIELDS = {"status", "sale_price", "qty", "note", "seat_no", "operator", "reason"}
 ALLOWED_STATUS = ("available", "sold", "removed")
 FORBIDDEN_FIELDS = {
     "id", "owner_id", "account_id", "day", "tier",
@@ -167,7 +167,7 @@ async def _parse_update_body(request: Request) -> Dict[str, Any]:
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise HTTPException(status_code=400, detail=f"{key} 必须是不小于 0 的整数")
             cleaned[key] = value
-    for key in ("note", "operator", "reason"):
+    for key in ("note", "seat_no", "operator", "reason"):
         if key in body:
             value = body[key]
             if not isinstance(value, str):

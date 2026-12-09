@@ -154,12 +154,14 @@ def _parse_rows(rows: List[Tuple[Any, ...]]) -> Tuple[List[Dict[str, Any]], List
             "face_value": _face_value(face_raw),
             "section": values.get("section", ""),
             "row": values.get("row", ""),
+            # seat 保留给预览表格；seat_no 是独立字段，不再塞进 note
             "seat": seat,
+            "seat_no": seat,
             "qty": _int(values.get("qty", ""), 1),
             "sale_price": sale_price,
             "cost_price": cost_price,
             "status": "sold" if sold else "available",
-            "note": f"座位:{seat}" if seat else "",
+            "note": "",
         })
     return result, warnings
 

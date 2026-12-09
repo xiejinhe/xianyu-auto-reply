@@ -206,6 +206,7 @@ async def _load_owned_tickets(account_id: str, template_name: str) -> list[dict[
         return [{
             "id": r.id, "day": r.day, "day_num": r.day_num, "tier": r.tier,
             "face_value": r.face_value, "section": r.section, "row": r.row,
+            "seat_no": getattr(r, "seat_no", "") or "",
             "cost_price": r.cost_price, "sale_price": r.sale_price,
             "qty": r.qty, "status": r.status, "item_id": r.item_id,
         } for r in rows]

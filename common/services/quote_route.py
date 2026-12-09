@@ -66,6 +66,7 @@ def _owned_row(row: Any) -> Dict[str, Any]:
         "face_value": row.face_value or 0,
         "section": row.section or "",
         "row": row.row or "",
+        "seat_no": getattr(row, "seat_no", "") or "",
         "cost_price": row.cost_price or 0,
         "sale_price": row.sale_price or 0,
         "qty": row.qty or 0,
@@ -236,6 +237,11 @@ def _owned_label(row: Dict[str, Any]) -> str:
         parts.append(str(row["tier"]))
     if row.get("section"):
         parts.append(str(row["section"]))
+    # 自有票座位号是硬承诺，必须进对客话术（同行群票才不报座位）。
+    if row.get("row"):
+        parts.append(str(row["row"]).rstrip("排") + "排")
+    if row.get("seat_no"):
+        parts.append(str(row["seat_no"]) + "座")
     return " ".join(parts)
 
 
