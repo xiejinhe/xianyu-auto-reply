@@ -49,6 +49,10 @@ export function OwnedTickets() {
   const [form, setForm] = useState<FormState>(emptyForm(''))
   const [saving, setSaving] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<OwnedTicket | null>(null)
+  // 批量勾选删除：只删当前列表里勾中的票，删除前二次确认
+  const [selectedIds, setSelectedIds] = useState<number[]>([])
+  const [batchDeleting, setBatchDeleting] = useState(false)
+  const [batchConfirmOpen, setBatchConfirmOpen] = useState(false)
   // 批量导入表格：解析在后端完成，这里只保存预览结果
   const [importOpen, setImportOpen] = useState(false)
   const [importAccount, setImportAccount] = useState('')
@@ -64,6 +68,7 @@ export function OwnedTickets() {
 
   const load = async () => {
     setLoading(true)
+    setSelectedIds([])
     try {
       const [list, accs] = await Promise.all([
         listOwnedTickets(selectedAccount || undefined),
@@ -138,6 +143,31 @@ export function OwnedTickets() {
     } catch (e) {
       addToast({ type: 'error', message: getApiErrorMessage(e, '删除失败') })
     }
+  }
+
+  const doBatchDelete = async () => {
+    const targets = tickets.filter((t) => selectedIds.includes(t.id))
+    if (!targets.length) { setBatchConfirmOpen(false); return }
+    setBatchDeleting(true)
+    let ok = 0
+    let failed = 0
+    for (const t of targets) {
+      try {
+        const r = await deleteOwnedTicket(t.id)
+        if (r.success) ok += 1
+        else failed += 1
+      } catch (_) {
+        failed += 1
+      }
+    }
+    setBatchDeleting(false)
+    setBatchConfirmOpen(false)
+    setSelectedIds([])
+    addToast({
+      type: failed ? 'error' : 'success',
+      message: failed ? `已删除 ${ok} 条，${failed} 条删除失败` : `已删除 ${ok} 条`,
+    })
+    await load()
   }
 
   const doRestock = async (t: OwnedTicket) => {
@@ -243,6 +273,13 @@ export function OwnedTickets() {
           <button onClick={openImport} className="btn-ios-secondary flex items-center gap-1.5">
             <FileSpreadsheet className="w-4 h-4" /> 批量导入表格
           </button>
+          <button
+            onClick={() => setBatchConfirmOpen(true)}
+            disabled={!selectedIds.length || batchDeleting}
+            className="btn-ios-secondary flex items-center gap-1.5 disabled:opacity-50"
+          >
+            <Trash2 className="w-4 h-4" /> 批量删除{selectedIds.length ? `（${selectedIds.length}）` : ''}
+          </button>
         </div>
       </div>
 
@@ -258,6 +295,14 @@ export function OwnedTickets() {
         <table className="w-full text-sm">
           <thead className="bg-slate-50 dark:bg-slate-900/50">
             <tr className="text-left text-slate-500">
+              <th className="px-3 py-2.5">
+                <input
+                  type="checkbox"
+                  aria-label="全选本页库存"
+                  checked={tickets.length > 0 && selectedIds.length === tickets.length}
+                  onChange={(e) => setSelectedIds(e.target.checked ? tickets.map((t) => t.id) : [])}
+                />
+              </th>
               <th className="px-3 py-2.5">归属</th>
               <th className="px-3 py-2.5">备注名</th>
               <th className="px-3 py-2.5">日期</th>
@@ -272,11 +317,19 @@ export function OwnedTickets() {
           </thead>
           <tbody>
             {loading ? (
-              <tr><td colSpan={10} className="px-3 py-8 text-center text-slate-400">加载中...</td></tr>
+              <tr><td colSpan={11} className="px-3 py-8 text-center text-slate-400">加载中...</td></tr>
             ) : tickets.length === 0 ? (
-              <tr><td colSpan={10} className="px-3 py-8 text-center text-slate-400">还没有自有票，点"添加票"开始</td></tr>
+              <tr><td colSpan={11} className="px-3 py-8 text-center text-slate-400">还没有自有票，点"添加票"开始</td></tr>
             ) : tickets.map((t) => (
               <tr key={t.id} className="border-t border-slate-100 dark:border-slate-700">
+                <td className="px-3 py-2.5">
+                  <input
+                    type="checkbox"
+                    aria-label={`选择 ${t.template_name || t.day || t.id} 这张票`}
+                    checked={selectedIds.includes(t.id)}
+                    onChange={(e) => setSelectedIds((ids) => e.target.checked ? [...ids, t.id] : ids.filter((x) => x !== t.id))}
+                  />
+                </td>
                 <td className="px-3 py-2.5 text-xs">
                   {t.account_id
                     ? <span className="font-mono">{t.account_id}</span>
@@ -497,6 +550,13 @@ export function OwnedTickets() {
         message={`确定删除「${deleteTarget?.template_name || ''} ${deleteTarget?.day || ''} ${deleteTarget?.tier || ''}」这条库存吗？`}
         onConfirm={doDelete}
         onCancel={() => setDeleteTarget(null)}
+      />
+      <ConfirmModal
+        isOpen={batchConfirmOpen}
+        title="批量删除自有票"
+        message={`确定删除选中的 ${selectedIds.length} 条库存吗？删除后这些票不再参与报价，操作不可撤销。`}
+        onConfirm={doBatchDelete}
+        onCancel={() => setBatchConfirmOpen(false)}
       />
     </div>
   )
