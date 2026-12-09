@@ -2,9 +2,16 @@
 
 > 交接时间：2026-12-03 14:45
 > 交接原因：换 WorkBuddy 账号，新账号没有旧的会话记忆
-> 接手顺序：先读本文 → 再读 `.workbuddy/memory/MEMORY.md` → 需要细节再看 `.workbuddy/memory/2026-12-08.md`
+> 接手顺序：先读本文 → 再读 `.workbuddy/memory/MEMORY.md` → 需要细节再看当天日志（`.workbuddy/memory/2026-12-09.md` 为最新）
 
-> **⚠️ 2026-12-08 14:50 更新（最新，以此为准）**：三票源融合 + 配置化落地。闲鱼 `bec8b34`、票务 `eadd104`；回滚点 `rollback-20261208-before-routing`（闲鱼）/ `rollback-20261208-before-ownedonly`（票务）。
+> **⚠️ 2026-12-09 13:14 更新（最新）**：修复「商品档案选择列表仍显示已下架商品」（小米9 两台）。闲鱼 `a2b5579`，tag `offline-filter-20261209`，改前 = `239299b`。
+> - 根因：本地缓存表 `xy_catalog_items` 只增量 upsert、从不回收平台下架商品；`item_options` 又全量返回无过滤。metadata 里的 `item_status_desc` 是旧快照，不能用。
+> - 改动：`XYCatalogItem.is_offline`（Boolean，迁移幂等加列）→ 完整翻页同步时 `_mark_absent_items_offline()` 打标缺席商品（**不删数据**；增量/截断/出错不回收，防误杀）→ options 接口 SQL 层只返回在售 + 已绑档案的下架商品补回（带 `offline=true`）→ 前端下架项置灰禁用勾选。
+> - 手工 SQL：`UPDATE xy_catalog_items SET is_offline=1 WHERE item_id IN ('1101584966869','1103380334935');`（两条手机商品，未绑档案，已执行）
+> - 验证：`tests/test_offline_item_options.py` 8 用例 7 通过 0 失败 1 跳过（tests/ 被 gitignore）。接口 19→17 条，手机消失，档案 16/17 完好。7 个端口全在跑。
+> - **注意**：日常定时同步是增量（`stop_when_page_all_existing=True`），不会自动回收下架商品；偶尔需在商品管理页做一次完整同步（不设 max_pages）才会自动打标。
+
+> **⚠️ 2026-12-08 14:50 更新**：三票源融合 + 配置化落地。闲鱼 `bec8b34`、票务 `eadd104`；回滚点 `rollback-20261208-before-routing`（闲鱼）/ `rollback-20261208-before-ownedonly`（票务）。
 > - **三票源路由**（`common/services/quote_route.py`）：商品档案新增 `ticket_template_id`（显式绑定票务模板，替代靠标题猜）+ `quote_route`（auto/group_only/owned_only）。优先级 **自有票命中 > 群票 > 没有**；代拍仍走自带价目表、不查票务。纸质票可标 owned_only 不查群。线上与沙盒共用 `resolve_quote_route()`。
 > - **票务** `/api/ask` 新增 `allowOwnedOnly`：模板没关联群但有自有票时也能报价（命中报 salePrice、不匹配 level=no 不编价），群票行为不变。
 > - **逐档报价配置化**：识别词表（含老板明确的「加多少=卖价」）、无日期反问话术、汇总格式、含糊词检测，全部搬到 `/seat-rules`「逐档报价」配置组（`ai.seat_rules.face_breakdown`），改话术不用改代码。
