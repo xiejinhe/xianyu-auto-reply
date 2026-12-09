@@ -55,6 +55,7 @@ export interface ItemOption {
   item_id: string
   title: string
   account_name: string
+  offline?: boolean
   profile: ItemProfile | null
 }
 

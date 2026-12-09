@@ -31,6 +31,7 @@ from common.services.quote_route import (
     FIELD_TICKET_TEMPLATE_ID,
     normalize_quote_route,
 )
+from common.utils.auth_scope import resolve_owner_scope
 
 router = APIRouter(prefix="/item-profiles")
 
@@ -271,19 +272,52 @@ async def item_options(
     current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db_session),
 ):
-    """给配置页用：所有（账号ID + 商品ID + 标题）选项，含已建档案的标记。"""
+    """给配置页用：在售商品选项 + 已建档案绑定的下架商品（仅展示原名，不可新选）。"""
     from common.models import XYCatalogItem
-    rows = (await db.execute(
+    owner_id, _ = resolve_owner_scope(current_user)
+
+    # 先在 SQL 层排除下架商品，避免 limit(500) 后又被 Python 过滤导致列表不足。
+    online_stmt = (
         select(XYCatalogItem, XYAccount)
         .join(XYAccount, XYCatalogItem.account_pk == XYAccount.id)
+        .where(XYCatalogItem.is_offline == False)  # noqa: E712 - 明确过滤在售商品
         .order_by(XYCatalogItem.id.desc())
         .limit(500)
-    )).all()
-    profiles = (await db.execute(select(ItemProfile))).scalars().all()
+    )
+    if owner_id is not None:
+        online_stmt = online_stmt.where(XYCatalogItem.owner_id == owner_id)
+    online_rows = (await db.execute(online_stmt)).all()
+
+    profile_stmt = select(ItemProfile)
+    if owner_id is not None:
+        profile_stmt = profile_stmt.where(ItemProfile.owner_id == owner_id)
+    profiles = (await db.execute(profile_stmt)).scalars().all()
     pmap: dict[tuple[str, str], ItemProfile] = {}
     for p in profiles:
         for t in normalize_targets(p.targets, p.account_id, p.item_id):
             pmap[(t["account_id"], t["item_id"])] = p
+
+    # 已绑定档案的下架商品额外补回，保证编辑档案时仍能看到原商品名。
+    bound_item_ids = {item_id for _, item_id in pmap}
+    offline_rows = []
+    if bound_item_ids:
+        offline_stmt = (
+            select(XYCatalogItem, XYAccount)
+            .join(XYAccount, XYCatalogItem.account_pk == XYAccount.id)
+            .where(
+                XYCatalogItem.is_offline == True,  # noqa: E712 - 只补已绑定的下架商品
+                XYCatalogItem.item_id.in_(list(bound_item_ids)),
+            )
+            .order_by(XYCatalogItem.id.desc())
+        )
+        if owner_id is not None:
+            offline_stmt = offline_stmt.where(XYCatalogItem.owner_id == owner_id)
+        offline_rows = (await db.execute(offline_stmt)).all()
+
+    # 去重后统一按商品主键倒序（与原接口顺序一致）。
+    rows_by_id = {item.id: (item, acc) for item, acc in [*online_rows, *offline_rows]}
+    rows = sorted(rows_by_id.values(), key=lambda pair: pair[0].id, reverse=True)
+
     out = []
     for item, acc in rows:
         prof = pmap.get((acc.account_id, item.item_id))
@@ -292,6 +326,7 @@ async def item_options(
             "item_id": item.item_id,
             "title": item.title or "",
             "account_name": acc.display_name or acc.remark or acc.account_id,
+            "offline": bool(item.is_offline),
             "profile": _data(prof) if prof else None,
         })
     return ApiResponse(success=True, data=out)

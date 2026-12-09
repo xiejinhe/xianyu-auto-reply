@@ -2897,6 +2897,26 @@ class DatabaseInitializer:
             except Exception as e:
                 logger.warning(f"✗ xy_catalog_items uk_cat_account_item 创建失败: {e}")
 
+            # xy_catalog_items 增加下架回收标记：完整同步时未抓到的商品标记为已下架（不删除历史数据）。
+            try:
+                check = text("""
+                    SELECT COUNT(*) FROM information_schema.COLUMNS
+                    WHERE TABLE_SCHEMA = DATABASE()
+                    AND TABLE_NAME = 'xy_catalog_items'
+                    AND COLUMN_NAME = 'is_offline'
+                """)
+                result = await conn.execute(check)
+                if result.scalar() == 0:
+                    await conn.execute(text(
+                        "ALTER TABLE xy_catalog_items "
+                        "ADD COLUMN is_offline TINYINT(1) NOT NULL DEFAULT 0 "
+                        "COMMENT '是否已在闲鱼下架'"
+                    ))
+                    logger.info("✓ xy_catalog_items: 添加 is_offline 列（下架回收标记）")
+                # 历史已下架商品由运维按实际平台状态手工 UPDATE，不写死商品ID、不在迁移中自动改数据。
+            except Exception as e:
+                logger.warning(f"✗ xy_catalog_items is_offline 列迁移失败: {e}")
+
             # 为 xy_card_item_relations 补建 (user_id, item_id) 复合索引
             try:
                 check = text("""

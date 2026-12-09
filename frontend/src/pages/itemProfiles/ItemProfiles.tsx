@@ -882,6 +882,7 @@ function TargetPicker({ options, profiles, currentProfileId, initial, onConfirm,
   const [picked, setPicked] = useState<Set<string>>(
     () => new Set(initial.map(t => `${t.account_id}|${t.item_id}`))
   )
+  const initialKeys = new Set(initial.map(t => `${t.account_id}|${t.item_id}`))
   const ownerMap = new Map<string, string>()
   profiles.forEach(p => {
     if (p.id === currentProfileId) return
@@ -894,6 +895,8 @@ function TargetPicker({ options, profiles, currentProfileId, initial, onConfirm,
   })
   const toggle = (key: string) => {
     if (ownerMap.has(key)) return
+    // 已下架商品仅用于展示档案原名，不参与新建档案的勾选。
+    if (options.some(o => `${o.account_id}|${o.item_id}` === key && o.offline)) return
     setPicked(prev => {
       const next = new Set(prev)
       if (next.has(key)) next.delete(key)
@@ -903,7 +906,11 @@ function TargetPicker({ options, profiles, currentProfileId, initial, onConfirm,
   }
   const confirm = () => {
     const targets = options
-      .filter(o => picked.has(`${o.account_id}|${o.item_id}`))
+      .filter(o => {
+        const key = `${o.account_id}|${o.item_id}`
+        // 编辑档案时保留原有已下架绑定，避免丢失原商品名；新建时不会带入（initialKeys 为空）。
+        return picked.has(key) && (!o.offline || initialKeys.has(key))
+      })
       .map(o => ({ account_id: o.account_id, item_id: o.item_id }))
     onConfirm(targets)
   }
@@ -915,7 +922,7 @@ function TargetPicker({ options, profiles, currentProfileId, initial, onConfirm,
           <div>
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">勾选关联商品（可多选）</h2>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-              已选 {picked.size} 个 · 灰色卡片已被其它档案占用，需先到那份档案里移除
+              已选 {picked.size} 个 · 灰色卡片已被其它档案占用或已下架，不可新勾选
             </p>
           </div>
           <button className="modal-close" onClick={onClose}><X className="w-4 h-4" /></button>
@@ -933,10 +940,12 @@ function TargetPicker({ options, profiles, currentProfileId, initial, onConfirm,
             const key = `${o.account_id}|${o.item_id}`
             const owner = ownerMap.get(key)
             const active = picked.has(key)
+            // 已下架商品仅展示档案原名，禁用勾选；整卡置灰 opacity-50。
+            const disabled = !!owner || o.offline === true
             return (
-              <button type="button" key={key} onClick={() => toggle(key)} disabled={!!owner}
+              <button type="button" key={key} onClick={() => toggle(key)} disabled={disabled}
                 className={`text-left rounded-lg border p-3 transition-all ${
-                  owner
+                  disabled
                     ? 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/30 opacity-50 cursor-not-allowed'
                     : active
                       ? 'border-blue-400 dark:border-blue-500 bg-blue-50/70 dark:bg-blue-900/20 shadow-sm'
@@ -944,12 +953,16 @@ function TargetPicker({ options, profiles, currentProfileId, initial, onConfirm,
                 }`}>
                 <div className="flex items-start gap-2.5">
                   <span className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 ${
-                    active ? 'bg-blue-500 border-blue-500 text-white' : 'border-slate-300 dark:border-slate-600'
+                    disabled
+                      ? (active ? 'bg-slate-400 border-slate-400 text-white' : 'bg-slate-200 dark:bg-slate-700 border-slate-300 dark:border-slate-600')
+                      : (active ? 'bg-blue-500 border-blue-500 text-white' : 'border-slate-300 dark:border-slate-600')
                   }`}>
                     {active && <Check className="w-3 h-3" />}
                   </span>
                   <div className="min-w-0 flex-1">
-                    <div className="text-xs font-medium text-slate-800 dark:text-slate-100 truncate">{o.title || '（无标题）'}</div>
+                    <div className="text-xs font-medium text-slate-800 dark:text-slate-100 truncate">
+                      {o.title || '（无标题）'}{o.offline && <span className="text-slate-400 dark:text-slate-500">（已下架）</span>}
+                    </div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 truncate">{o.account_name} · {o.item_id}</div>
                     {owner && <div className="text-[10px] text-red-500 mt-1">已在「{owner}」</div>}
                   </div>

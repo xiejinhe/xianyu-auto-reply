@@ -419,6 +419,27 @@ class ItemService:
                 required_title_keyword=required_title_keyword,
             )
 
+    async def _mark_absent_items_offline(self, account: XYAccount, fetched_item_ids: set[str]) -> int:
+        """把本次完整同步未抓到的本地商品标记为已下架（只打标，不删除数据）。"""
+        stmt = select(XYCatalogItem).where(
+            XYCatalogItem.owner_id == account.owner_id,
+            XYCatalogItem.account_pk == account.id,
+            XYCatalogItem.is_offline == False,  # noqa: E712 - 明确过滤未标记行
+        )
+        if fetched_item_ids:
+            stmt = stmt.where(XYCatalogItem.item_id.notin_(list(fetched_item_ids)))
+        rows = (await self.session.execute(stmt)).scalars().all()
+        if not rows:
+            return 0
+        for row in rows:
+            row.is_offline = True
+        await self.session.commit()
+        logger.info(
+            f"账号[{account.account_id}]完整同步完成，回收标记 {len(rows)} 个缺席商品为已下架"
+            f"（保留本地数据，仅供选项列表过滤）"
+        )
+        return len(rows)
+
     async def _fetch_all_items_from_account_impl(
         self,
         account: XYAccount,
@@ -436,11 +457,14 @@ class ItemService:
         total_saved_count = 0
         fetched_pages = 0
         matched_required_title_keyword = False
+        # 只有完整翻页结束才能做缺席回收；截断/提前停止时保持 False，避免误标下架。
+        full_scan_completed = True
         try:
             page_number = 1
             while True:
                 if max_pages and page_number > max_pages:
                     logger.info(f"账号[{account.account_id}]商品同步达到最大页数限制 {max_pages}，停止获取")
+                    full_scan_completed = False
                     break
 
                 logger.info(f"账号[{account.account_id}]商品同步正在获取第 {page_number} 页")
@@ -506,6 +530,7 @@ class ItemService:
                     )
                 ):
                     logger.info(f"账号[{account.account_id}]商品同步命中整页已存在且无字段变更，停止继续获取后续页面")
+                    full_scan_completed = False
                     break
 
                 if len(items) < page_size:
@@ -519,6 +544,19 @@ class ItemService:
         finally:
             await manager.close()
 
+        # 仅在完整翻页成功后回收缺席商品；回收失败只告警，不影响同步成功结果。
+        offline_marked_count = 0
+        if full_scan_completed:
+            try:
+                fetched_item_ids = {
+                    item_id
+                    for item_id, _ in self._collect_valid_item_entries(fetched_items)
+                }
+                offline_marked_count = await self._mark_absent_items_offline(account, fetched_item_ids)
+            except Exception as exc:
+                await self.session.rollback()
+                logger.warning(f"账号[{account.account_id}]缺席回收标记失败，不影响本次同步结果: {exc}")
+
         return {
             "success": True,
             "message": f"获取到 {len(fetched_items)} 个商品",
@@ -527,6 +565,7 @@ class ItemService:
             "total_pages": fetched_pages,
             "page_size": page_size,
             "saved_count": total_saved_count,
+            "offline_marked_count": offline_marked_count,
         }
 
     async def fetch_all_items_from_accounts(
