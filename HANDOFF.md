@@ -4,7 +4,13 @@
 > 交接原因：换 WorkBuddy 账号，新账号没有旧的会话记忆
 > 接手顺序：先读本文 → 再读 `.workbuddy/memory/MEMORY.md` → 需要细节再看当天日志（`.workbuddy/memory/2026-12-09.md` 为最新）
 
-> **⚠️ 2026-12-09 13:14 更新（最新）**：修复「商品档案选择列表仍显示已下架商品」（小米9 两台）。闲鱼 `a2b5579`，tag `offline-filter-20261209`，改前 = `239299b`。
+> **⚠️ 2026-12-09 13:50 更新（最新）**：三件事——①自有票表格批量导入 `f00dba1`（tag `owned-import-20261209`）；②票务前端鉴权报错修复（仅重建 dist）；③QQ 推送现状调查（只读未改）。细节见 `2026-12-09.md`。
+> - **自有票导入**：`/owned-tickets/import-preview`（只解析不写库）+ `/import-commit`（replace 只改 status='removed' 软删除）；解析在 `common/services/owned_ticket_import.py`（xlsx/csv、合并日期向下填充、cat2-1318→1318、已售→sold 价格置0、座位进 note）。售价直接进 sale_price 不加价。前端 OwnedTickets 页「批量导入表格」按钮。**不支持老 .xls**，存成 .xlsx/.csv。
+> - **票务 4000 鉴权报错**：P0 改了 src 没重建 dist，浏览器跑旧 JS 不带 token → 报「缺少 X-Ticket-Admin-Token」。`cd client && npm run build` 后强刷即可。
+> - **QQ 推送**：真做了（`d28dbf0`），付款自动推，但两处 .env 都关着、没填 QQ 号，所以收不到。要启用：装 NapCat/go-cqhttp + 填 `QQ_NOTIFY_ENABLED/API_URL/GROUP_ID`。**文档旧变量名 `QQ_NOTIFY_BASE_URL/TARGET_QQ` 是错的**。
+> - **没做**：日期范围识别（`12-18~21` 只认到 18）、截图 AI 识别（没配 Key）、Windows OCR 上服务器会挂。
+
+> **⚠️ 2026-12-09 13:14 更新**：修复「商品档案选择列表仍显示已下架商品」（小米9 两台）。闲鱼 `a2b5579`，tag `offline-filter-20261209`，改前 = `239299b`。
 > - 根因：本地缓存表 `xy_catalog_items` 只增量 upsert、从不回收平台下架商品；`item_options` 又全量返回无过滤。metadata 里的 `item_status_desc` 是旧快照，不能用。
 > - 改动：`XYCatalogItem.is_offline`（Boolean，迁移幂等加列）→ 完整翻页同步时 `_mark_absent_items_offline()` 打标缺席商品（**不删数据**；增量/截断/出错不回收，防误杀）→ options 接口 SQL 层只返回在售 + 已绑档案的下架商品补回（带 `offline=true`）→ 前端下架项置灰禁用勾选。
 > - 手工 SQL：`UPDATE xy_catalog_items SET is_offline=1 WHERE item_id IN ('1101584966869','1103380334935');`（两条手机商品，未绑档案，已执行）
