@@ -4,7 +4,9 @@
 > 交接原因：换 WorkBuddy 账号，新账号没有旧的会话记忆
 > 接手顺序：先读本文 → 再读 `.workbuddy/memory/MEMORY.md` → 需要细节再看当天日志（`.workbuddy/memory/2026-12-09.md` 为最新）
 
-> **⚠️ 2026-12-09 13:50 更新（最新）**：三件事——①自有票表格批量导入 `f00dba1`（tag `owned-import-20261209`）；②票务前端鉴权报错修复（仅重建 dist）；③QQ 推送现状调查（只读未改）。细节见 `2026-12-09.md`。
+> **⚠️ 2026-12-09 14:10 更新（最新）**：日期范围识别（票务 `f447235`，tag `date-ranges-20261209`）。支持 `12-18~21`、跨月跨年 `2027-01-02 ~ 05、01-07 ~ 10`、点分隔 `12.18.19.20` 展开；完整日期 key 优先防跨月串价。回归 44/44 + 5/5，三基准价 HTTP 实测通过。**踩坑**：第一版动了 `extractShowDays` 导致 20号980 从 ¥1400 掉线（表头识别被打乱），已修复——改日期逻辑后必须重启 4000 真实 HTTP 验基准，光跑 npm test 不够（脚本 HTTP 用例可能打旧进程）。细节见 `2026-12-09.md`。
+>
+> **⚠️ 2026-12-09 13:50 更新**：三件事——①自有票表格批量导入 `f00dba1`（tag `owned-import-20261209`）；②票务前端鉴权报错修复（仅重建 dist）；③QQ 推送现状调查（只读未改）。细节见 `2026-12-09.md`。
 > - **自有票导入**：`/owned-tickets/import-preview`（只解析不写库）+ `/import-commit`（replace 只改 status='removed' 软删除）；解析在 `common/services/owned_ticket_import.py`（xlsx/csv、合并日期向下填充、cat2-1318→1318、已售→sold 价格置0、座位进 note）。售价直接进 sale_price 不加价。前端 OwnedTickets 页「批量导入表格」按钮。**不支持老 .xls**，存成 .xlsx/.csv。
 > - **票务 4000 鉴权报错**：P0 改了 src 没重建 dist，浏览器跑旧 JS 不带 token → 报「缺少 X-Ticket-Admin-Token」。`cd client && npm run build` 后强刷即可。
 > - **QQ 推送**：真做了（`d28dbf0`），付款自动推，但两处 .env 都关着、没填 QQ 号，所以收不到。要启用：装 NapCat/go-cqhttp + 填 `QQ_NOTIFY_ENABLED/API_URL/GROUP_ID`。**文档旧变量名 `QQ_NOTIFY_BASE_URL/TARGET_QQ` 是错的**。
