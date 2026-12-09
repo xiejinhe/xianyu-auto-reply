@@ -43,6 +43,25 @@ export interface OwnedTicketInput {
   note: string
 }
 
+/** 表格解析后的行：seat 由后端同时写入 note，提交时后端会忽略该字段。 */
+export interface ImportedTicketRow extends Omit<OwnedTicketInput, 'item_id'> {
+  item_id?: string
+  seat: string
+  day_num?: number
+}
+
+export interface ImportPreviewResult {
+  rows: ImportedTicketRow[]
+  warnings: string[]
+}
+
+export interface ImportCommitPayload {
+  rows: ImportedTicketRow[]
+  account_id: string
+  template_name: string
+  replace: boolean
+}
+
 export async function listOwnedTickets(accountId?: string, ids?: number[]): Promise<OwnedTicket[]> {
   const params = new URLSearchParams()
   if (accountId) params.set('account_id', accountId)
@@ -68,4 +87,20 @@ export async function deleteOwnedTicket(id: number): Promise<ApiResult> {
 
 export async function restockOwnedTicket(id: number, qty: number): Promise<ApiResult> {
   return post<ApiResult>(`${PREFIX}/${id}/restock?qty=${qty}`, {})
+}
+
+/** 上传表格并解析预览（后端解析，前端只传文件，不写库）。 */
+export async function importPreview(
+  file: File, accountId: string, templateName: string
+): Promise<ApiResult & { data?: ImportPreviewResult }> {
+  const formData = new FormData()
+  formData.append('file', file)
+  formData.append('account_id', accountId)
+  formData.append('template_name', templateName)
+  return post<ApiResult & { data?: ImportPreviewResult }>(`${PREFIX}/import-preview`, formData)
+}
+
+/** 确认批量导入；售价按表格原值提交，不做加价。 */
+export async function importCommit(payload: ImportCommitPayload): Promise<ApiResult & { imported?: number }> {
+  return post<ApiResult & { imported?: number }>(`${PREFIX}/import-commit`, payload)
 }

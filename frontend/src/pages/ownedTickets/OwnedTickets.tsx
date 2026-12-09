@@ -6,10 +6,11 @@
  * 与微信数据解耦：不接票务/微信行情也能管库存、卖票自动扣减。
  */
 import { useState, useEffect } from 'react'
-import { RefreshCw, Plus, Ticket, PackagePlus, Trash2, Pencil } from 'lucide-react'
+import { RefreshCw, Plus, Ticket, PackagePlus, Trash2, Pencil, FileSpreadsheet } from 'lucide-react'
 import {
   listOwnedTickets, createOwnedTicket, updateOwnedTicket,
-  deleteOwnedTicket, restockOwnedTicket, type OwnedTicket,
+  deleteOwnedTicket, restockOwnedTicket, importPreview, importCommit,
+  type OwnedTicket, type ImportedTicketRow,
 } from '@/api/ownedTickets'
 import { getAccountDetails } from '@/api/accounts'
 import { useUIStore } from '@/store/uiStore'
@@ -48,6 +49,16 @@ export function OwnedTickets() {
   const [form, setForm] = useState<FormState>(emptyForm(''))
   const [saving, setSaving] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<OwnedTicket | null>(null)
+  // 批量导入表格：解析在后端完成，这里只保存预览结果
+  const [importOpen, setImportOpen] = useState(false)
+  const [importAccount, setImportAccount] = useState('')
+  const [importTemplate, setImportTemplate] = useState('')
+  const [importFile, setImportFile] = useState<File | null>(null)
+  const [importRows, setImportRows] = useState<ImportedTicketRow[]>([])
+  const [importWarnings, setImportWarnings] = useState<string[]>([])
+  const [importReplace, setImportReplace] = useState(false)
+  const [importParsing, setImportParsing] = useState(false)
+  const [importSaving, setImportSaving] = useState(false)
 
   const load = async () => {
     setLoading(true)
@@ -136,6 +147,67 @@ export function OwnedTickets() {
     }
   }
 
+  const openImport = () => {
+    setImportAccount('')
+    setImportTemplate('')
+    setImportFile(null)
+    setImportRows([])
+    setImportWarnings([])
+    setImportReplace(false)
+    setImportOpen(true)
+  }
+
+  const doImportPreview = async () => {
+    if (!importFile) {
+      addToast({ type: 'error', message: '请先选择 Excel/CSV 文件' })
+      return
+    }
+    setImportParsing(true)
+    try {
+      const r = await importPreview(importFile, importAccount, importTemplate.trim())
+      if (r.success && r.data) {
+        setImportRows(r.data.rows || [])
+        setImportWarnings(r.data.warnings || [])
+        if (!(r.data.rows || []).length) {
+          addToast({ type: 'error', message: '没有解析到有效数据行，请检查表格格式' })
+        }
+      } else {
+        addToast({ type: 'error', message: r.message || '表格解析失败' })
+      }
+    } catch (e) {
+      addToast({ type: 'error', message: getApiErrorMessage(e, '表格解析失败') })
+    } finally {
+      setImportParsing(false)
+    }
+  }
+
+  const doImportCommit = async () => {
+    if (!importRows.length) {
+      addToast({ type: 'error', message: '请先解析预览，确认有数据后再导入' })
+      return
+    }
+    setImportSaving(true)
+    try {
+      const r = await importCommit({
+        rows: importRows,
+        account_id: importAccount,
+        template_name: importTemplate.trim(),
+        replace: importReplace,
+      })
+      if (r.success) {
+        addToast({ type: 'success', message: r.message || `成功导入 ${r.imported ?? importRows.length} 条` })
+        setImportOpen(false)
+        await load()
+      } else {
+        addToast({ type: 'error', message: r.message || '导入失败' })
+      }
+    } catch (e) {
+      addToast({ type: 'error', message: getApiErrorMessage(e, '导入失败') })
+    } finally {
+      setImportSaving(false)
+    }
+  }
+
   const accountOptions = [
     { value: '', label: '全部账号' },
     ...accounts.map((a) => ({ value: a.id, label: a.remark ? `${a.remark}（${a.id}）` : a.id })),
@@ -159,6 +231,9 @@ export function OwnedTickets() {
           </button>
           <button onClick={openAdd} className="btn-ios-primary flex items-center gap-1.5">
             <Plus className="w-4 h-4" /> 添加票
+          </button>
+          <button onClick={openImport} className="btn-ios-secondary flex items-center gap-1.5">
+            <FileSpreadsheet className="w-4 h-4" /> 批量导入表格
           </button>
         </div>
       </div>
@@ -270,6 +345,125 @@ export function OwnedTickets() {
             <div className="modal-footer">
               <button onClick={() => setModalOpen(false)} className="btn-ios-secondary" disabled={saving}>取消</button>
               <button onClick={save} className="btn-ios-primary" disabled={saving}>{saving ? '保存中...' : '保存'}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {importOpen && (
+        <div className="modal-overlay">
+          <div className="modal-content max-w-5xl">
+            <div className="modal-header">
+              <h2 className="modal-title">批量导入自有票表格</h2>
+              <button onClick={() => setImportOpen(false)} className="modal-close">×</button>
+            </div>
+            <div className="modal-body space-y-3">
+              <p className="text-xs text-slate-500">
+                支持 Excel/CSV，按 日期/价位/区域/排数/座位/数量/售价/结算价 列；座位会写进备注。
+              </p>
+              <div className="grid grid-cols-2 gap-3">
+                <label className="block"><span className="text-xs text-slate-500">归属账号（选填，留空=公共池）</span>
+                  <div className="mt-1">
+                    <Select
+                      options={[
+                        { value: '', label: '公共池（所有账号共用）' },
+                        ...accounts.map((a) => ({ value: a.id, label: a.remark ? `${a.remark}（${a.id}）` : a.id })),
+                      ]}
+                      value={importAccount}
+                      onChange={setImportAccount}
+                      disabled={importParsing || importSaving}
+                    />
+                  </div>
+                </label>
+                <label className="block"><span className="text-xs text-slate-500">模板名（选填，用于区分不同票表；留空=公共备注）</span>
+                  <input
+                    value={importTemplate}
+                    onChange={(e) => setImportTemplate(e.target.value)}
+                    placeholder="如 香港刘德华演唱会·现货票位表"
+                    className="mt-1 w-full px-2 py-1.5 text-sm rounded border border-slate-200 dark:border-slate-700 bg-transparent"
+                  />
+                </label>
+              </div>
+              <div className="flex items-end gap-2">
+                <label className="block flex-1"><span className="text-xs text-slate-500">表格文件</span>
+                  <input
+                    type="file"
+                    accept=".xlsx,.xls,.csv"
+                    onChange={(e) => setImportFile(e.target.files?.[0] || null)}
+                    className="mt-1 w-full text-sm"
+                  />
+                </label>
+                <button
+                  onClick={doImportPreview}
+                  disabled={importParsing || importSaving}
+                  className="btn-ios-secondary whitespace-nowrap"
+                >
+                  {importParsing ? '解析中...' : '解析预览'}
+                </button>
+              </div>
+              <label className="flex items-center gap-2 text-xs text-slate-500">
+                <input type="checkbox" checked={importReplace} onChange={(e) => setImportReplace(e.target.checked)} />
+                覆盖同名旧票（先把该账号+模板名下旧票标记为已移除，不物理删除）
+              </label>
+              {importWarnings.length > 0 && (
+                <div className="text-xs text-amber-600 space-y-0.5">
+                  {importWarnings.map((w, i) => <div key={i}>{w}</div>)}
+                </div>
+              )}
+              {importRows.length > 0 && (
+                <div className="overflow-x-auto border border-slate-200 dark:border-slate-700 rounded-lg">
+                  <table className="w-full text-sm">
+                    <thead className="bg-slate-50 dark:bg-slate-900/50">
+                      <tr className="text-left text-slate-500">
+                        <th className="px-2 py-2">日期</th>
+                        <th className="px-2 py-2">价位</th>
+                        <th className="px-2 py-2">区域</th>
+                        <th className="px-2 py-2">排</th>
+                        <th className="px-2 py-2">座位</th>
+                        <th className="px-2 py-2">数量</th>
+                        <th className="px-2 py-2">售价</th>
+                        <th className="px-2 py-2">结算价</th>
+                        <th className="px-2 py-2">状态</th>
+                        <th className="px-2 py-2">操作</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {importRows.map((row, i) => (
+                        <tr key={i} className="border-t border-slate-100 dark:border-slate-700">
+                          <td className="px-2 py-1.5">{row.day || '—'}</td>
+                          <td className="px-2 py-1.5">{row.tier || row.face_value || '—'}</td>
+                          <td className="px-2 py-1.5">{row.section || '—'}</td>
+                          <td className="px-2 py-1.5">{row.row || '—'}</td>
+                          <td className="px-2 py-1.5">{row.seat || '—'}</td>
+                          <td className="px-2 py-1.5">{row.qty}</td>
+                          <td className="px-2 py-1.5">¥{row.sale_price}</td>
+                          <td className="px-2 py-1.5">¥{row.cost_price}</td>
+                          <td className="px-2 py-1.5">{row.status === 'sold' ? '已售' : '在售'}</td>
+                          <td className="px-2 py-1.5">
+                            <button
+                              onClick={() => setImportRows((rows) => rows.filter((_, idx) => idx !== i))}
+                              title="删除该行"
+                              className="p-1 text-slate-500 hover:text-red-600"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+            <div className="modal-footer">
+              <button onClick={() => setImportOpen(false)} className="btn-ios-secondary" disabled={importParsing || importSaving}>取消</button>
+              <button
+                onClick={doImportCommit}
+                disabled={!importRows.length || importParsing || importSaving}
+                className="btn-ios-primary"
+              >
+                {importSaving ? '导入中...' : `确认导入 ${importRows.length} 条`}
+              </button>
             </div>
           </div>
         </div>

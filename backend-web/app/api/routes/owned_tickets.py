@@ -6,9 +6,9 @@
 from __future__ import annotations
 
 import re
-from typing import Optional
+from typing import List, Optional
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, File, Form, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_current_active_user, get_db_session
 from common.models import OwnedTicket, User
 from common.schemas.common import ApiResponse
+from common.services.owned_ticket_import import parse_table_file
 
 router = APIRouter(prefix="/owned-tickets")
 
@@ -74,6 +75,14 @@ class OwnedTicketRequest(BaseModel):
 class DeductRequest(BaseModel):
     item_id: str = Field(min_length=1, description="卖出的闲鱼商品ID")
     qty: int = Field(1, ge=1, description="扣减张数")
+
+
+class ImportCommitRequest(BaseModel):
+    """表格批量导入提交参数；售价直接用表格值，不做任何加价。"""
+    rows: List[OwnedTicketRequest] = Field(..., description="预览后确认导入的票行")
+    account_id: str = Field("", max_length=80, description="所属账号ID（可空=公共池）")
+    template_name: str = Field("", max_length=120, description="备注名（选填）")
+    replace: bool = Field(False, description="先软删除该账号+模板名下旧票再导入")
 
 
 @router.get("")
@@ -195,3 +204,83 @@ async def restock_owned_ticket(
         t.status = "available"
     await db.commit()
     return ApiResponse(success=True, message="已补货", data=_data(t))
+
+
+@router.post("/import-preview")
+async def import_preview(
+    file: UploadFile = File(..., description="Excel/CSV 自有票表格"),
+    account_id: str = Form("", description="所属账号ID（可空=公共池）"),
+    template_name: str = Form("", description="备注名（选填）"),
+    current_user: User = Depends(get_current_active_user),
+):
+    """表格解析预览：只解析、不写库。"""
+    ext = "." + (file.filename or "").rsplit(".", 1)[-1].lower()
+    if ext not in (".xlsx", ".xls", ".csv"):
+        return ApiResponse(success=False, message="仅支持 .xlsx / .xls / .csv 文件")
+    content = await file.read()
+    if not content:
+        return ApiResponse(success=False, message="文件为空")
+    if len(content) > 10 * 1024 * 1024:
+        return ApiResponse(success=False, message="文件不能超过 10MB")
+    result = parse_table_file(file.filename or "", content, account_id, template_name)
+    if not result.get("success"):
+        return ApiResponse(success=False, message=result.get("error") or "表格解析失败")
+    return ApiResponse(success=True, data={
+        "rows": result.get("rows", []),
+        "warnings": result.get("warnings", []),
+    })
+
+
+@router.post("/import-commit")
+async def import_commit(
+    req: ImportCommitRequest,
+    current_user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """确认批量导入：replace 时旧票仅置为 removed，不物理删除；失败整体回滚。"""
+    if not req.rows:
+        return {"success": False, "imported": 0, "message": "没有可导入的票"}
+    account_id = (req.account_id or "").strip()
+    template_name = (req.template_name or "").strip()
+    try:
+        if req.replace:
+            old_tickets = (await db.execute(
+                select(OwnedTicket).where(
+                    OwnedTicket.owner_id == current_user.id,
+                    OwnedTicket.account_id == account_id,
+                    OwnedTicket.template_name == template_name,
+                    OwnedTicket.status != "removed",
+                )
+            )).scalars().all()
+            for old in old_tickets:
+                old.status = "removed"
+
+        for row in req.rows:
+            db.add(OwnedTicket(
+                owner_id=current_user.id,
+                account_id=account_id,
+                template_name=template_name,
+                day=(row.day or "").strip(),
+                day_num=_day_num(row.day),
+                tier=(row.tier or "").strip(),
+                face_value=_num(row.face_value),
+                section=(row.section or "").strip(),
+                row=(row.row or "").strip(),
+                cost_price=_num(row.cost_price),
+                # 自有票 markup=0：售价直接用表格值
+                sale_price=_num(row.sale_price),
+                qty=max(0, _num(row.qty, 1)),
+                status="sold" if row.status == "sold" else "available",
+                item_id=(row.item_id or "").strip(),
+                note=(row.note or "").strip(),
+            ))
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        return {"success": False, "imported": 0, "message": "导入失败，已回滚"}
+
+    return {
+        "success": True,
+        "imported": len(req.rows),
+        "message": f"成功导入 {len(req.rows)} 条" + ("，旧票已标记为移除" if req.replace else ""),
+    }
