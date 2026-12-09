@@ -32,6 +32,13 @@ const QUOTE_ROUTES: Array<{ value: 'auto' | 'group_only' | 'owned_only'; label: 
 /** 区域候选；代拍绝大多数按内场/看台定价，VIP/SVIP 这类少数情况也能填 */
 const AREAS = ['内场', '看台', 'VIP', 'SVIP']
 
+/** 后端可能补 ticket_name；这里只做展示兼容，不改 API 定义 */
+type NamedOwnedTicket = OwnedTicket & { ticket_name?: string }
+/** 票名优先级：票的备注名 > 当前档案艺人；都没有时由调用方显示「未命名票」 */
+const ownedTicketName = (t: NamedOwnedTicket, artist: string) =>
+  String(t.ticket_name || t.template_name || '').trim() || String(artist || '').trim()
+const isOwnedTicketSelectable = (t: OwnedTicket) => t.status !== 'sold' && (t.qty || 0) > 0
+
 /** 统一卡片外壳，跟 AIGlobal 等页面一致 */
 function Card({ title, icon, extra, children, tone = 'default' }: {
   title?: string
@@ -109,6 +116,8 @@ export function ItemProfiles() {
   const [templates, setTemplates] = useState<Array<{ id: string; name: string }>>([])
   // 自有票公共池：这里只勾「这个商品能卖哪几张」，票本身在「自有票库存」页维护
   const [ownedTickets, setOwnedTickets] = useState<OwnedTicket[]>([])
+  // 自有票勾选区搜索：只影响展示与「全选」，不碰已勾的 owned_ticket_ids
+  const [ownedSearch, setOwnedSearch] = useState('')
   const [search, setSearch] = useState('')
   const [filterType, setFilterType] = useState<'all' | 'paper' | 'daipai'>('all')
   const [selectedId, setSelectedId] = useState<number | null>(null)
@@ -411,6 +420,28 @@ export function ItemProfiles() {
 
   const isDaipai = form.business_type === 'daipai'
   const linkedCount = profiles.reduce((n, p) => n + p.targets.length, 0)
+
+  // 自有票勾选区：搜索只筛展示和全选范围，不清空任何已勾 ID
+  const ownedKw = ownedSearch.trim().toLowerCase()
+  const visibleOwnedTickets = ownedTickets.filter(t => {
+    if (!ownedKw) return true
+    const haystack = [
+      ownedTicketName(t as NamedOwnedTicket, form.artist),
+      t.tier,
+      t.face_value ? String(t.face_value) : '',
+      t.day,
+      t.section,
+    ].join(' ').toLowerCase()
+    return haystack.includes(ownedKw)
+  })
+  const selectableVisibleTickets = visibleOwnedTickets.filter(isOwnedTicketSelectable)
+  const allVisibleSelected = selectableVisibleTickets.length > 0 &&
+    selectableVisibleTickets.every(t => (form.owned_ticket_ids || []).includes(t.id))
+  const selectAllVisibleTickets = () => {
+    const cur = form.owned_ticket_ids || []
+    const missing = selectableVisibleTickets.filter(t => !cur.includes(t.id)).map(t => t.id)
+    if (missing.length) update('owned_ticket_ids', [...cur, ...missing])
+  }
 
   return (
     <div className="space-y-5 p-6 max-w-[1400px] mx-auto">
@@ -775,30 +806,52 @@ export function ItemProfiles() {
                     还没有自有票。先去「自有票库存」页把现货录进来，再回这里勾选。
                   </p>
                 ) : (
-                  <div className="max-h-60 overflow-y-auto space-y-1 pr-1">
-                    {ownedTickets.map(t => {
-                      const checked = (form.owned_ticket_ids || []).includes(t.id)
-                      const dead = t.status === 'sold' || (t.qty || 0) <= 0
-                      return (
-                        <label key={t.id}
-                          className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 cursor-pointer text-xs ${
-                            checked
-                              ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50/70 dark:bg-emerald-900/20'
-                              : 'border-slate-200 dark:border-slate-700 hover:border-slate-300'
-                          } ${dead && !checked ? 'opacity-50' : ''}`}>
-                          <input type="checkbox" checked={checked} onChange={() => toggleOwnedTicket(t.id)} />
-                          <span className="flex-1 text-slate-700 dark:text-slate-200">
-                            {t.template_name ? `${t.template_name} · ` : ''}
-                            {t.day || '日期未填'} · {t.face_value ? `${t.face_value}票面` : (t.tier || '票档未填')}
-                            {t.section ? ` · ${t.section}` : ''}
-                          </span>
-                          <span className="text-emerald-600 font-medium">¥{t.sale_price}</span>
-                          <span className={`${dead ? 'text-red-500' : 'text-slate-400'}`}>
-                            {dead ? '已售完' : `剩${t.qty}张`}
-                          </span>
-                        </label>
-                      )
-                    })}
+                  <div className="space-y-2">
+                    <div className="relative">
+                      <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                      <input value={ownedSearch} onChange={e => setOwnedSearch(e.target.value)}
+                        placeholder="搜明星 / 票档 / 日期 / 区域"
+                        className="input-ios w-full text-xs pl-9" />
+                    </div>
+                    <div className="flex items-center gap-3 px-1">
+                      <label className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 cursor-pointer">
+                        <input type="checkbox" checked={allVisibleSelected}
+                          disabled={!selectableVisibleTickets.length} onChange={selectAllVisibleTickets} />
+                        全选筛出结果
+                      </label>
+                      <span className="text-[11px] text-slate-400">
+                        筛出 {visibleOwnedTickets.length} 张（可勾选 {selectableVisibleTickets.length} 张）
+                      </span>
+                    </div>
+                    <div className="max-h-60 overflow-y-auto space-y-1 pr-1">
+                      {visibleOwnedTickets.map(t => {
+                        const checked = (form.owned_ticket_ids || []).includes(t.id)
+                        const dead = !isOwnedTicketSelectable(t)
+                        const name = ownedTicketName(t as NamedOwnedTicket, form.artist)
+                        return (
+                          <label key={t.id}
+                            className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 cursor-pointer text-xs ${
+                              checked
+                                ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50/70 dark:bg-emerald-900/20'
+                                : 'border-slate-200 dark:border-slate-700 hover:border-slate-300'
+                            } ${dead && !checked ? 'opacity-50' : ''}`}>
+                            <input type="checkbox" checked={checked} onChange={() => toggleOwnedTicket(t.id)} />
+                            <span className="flex-1 text-slate-700 dark:text-slate-200">
+                              {name ? `[${name}] ` : '未命名票 · '}
+                              {t.day || '日期未填'} · {t.face_value ? `${t.face_value}票面` : (t.tier || '票档未填')}
+                              {t.section ? ` · ${t.section}` : ''}
+                            </span>
+                            <span className="text-emerald-600 font-medium">¥{Number(t.sale_price || 0).toLocaleString('zh-CN')}</span>
+                            <span className={`${dead ? 'text-red-500' : 'text-slate-400'}`}>
+                              {dead ? '已售完' : `剩${t.qty}张`}
+                            </span>
+                          </label>
+                        )
+                      })}
+                      {!visibleOwnedTickets.length && (
+                        <div className="text-xs text-slate-400 py-6 text-center">没有匹配的票</div>
+                      )}
+                    </div>
                   </div>
                 )}
                 {(form.owned_ticket_ids || []).length > 0 && (

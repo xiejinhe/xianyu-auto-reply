@@ -198,7 +198,8 @@ async def _load_owned_tickets(account_id: str, template_name: str) -> list[dict[
                 select(OwnedTicket).where(
                     OwnedTicket.account_id == account_id,
                     OwnedTicket.template_name == template_name,
-                    OwnedTicket.status != "sold",
+                    # 只有 available 能报价；removed / sold 都不带库存
+                    OwnedTicket.status == "available",
                     OwnedTicket.qty > 0,
                 )
             )).scalars().all()

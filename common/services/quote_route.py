@@ -110,7 +110,8 @@ async def load_owned_tickets(
         from common.models import OwnedTicket
 
         cond = [
-            OwnedTicket.status != "sold",
+            # 只有 available 能报价；sold / removed 都不报
+            OwnedTicket.status == "available",
             OwnedTicket.qty > 0,
         ]
         if ids:

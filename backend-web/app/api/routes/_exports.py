@@ -98,6 +98,7 @@ from . import (
     users,
     version,
     internal_chat_push,
+    internal_owned_tickets,
 )
 
 # 创建API路由器
@@ -228,6 +229,8 @@ api_router.include_router(chat_customer_order.router, tags=["在线聊天(新)�
 api_router.include_router(version.router, tags=["版本检测"])  # 已定义prefix="/version"
 # 服务间内部接口（X-Internal-Token 鉴权，供 websocket / scheduler 回调）
 api_router.include_router(internal_chat_push.router, tags=["内部接口"])  # 已定义prefix="/internal"
+# 票务侧自有票读写（不落副本，操作留审计日志）
+api_router.include_router(internal_owned_tickets.router, tags=["内部接口"])  # 对外 /api/v1/internal/owned-tickets
 
 # 自有票库存（老板手上现货，优先卖）
 api_router.include_router(owned_tickets.router, tags=["自有票库存"])  # 已定义prefix="/owned-tickets"
