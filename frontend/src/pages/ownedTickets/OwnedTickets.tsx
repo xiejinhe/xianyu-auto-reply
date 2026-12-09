@@ -54,6 +54,8 @@ export function OwnedTickets() {
   const [importAccount, setImportAccount] = useState('')
   const [importTemplate, setImportTemplate] = useState('')
   const [importFile, setImportFile] = useState<File | null>(null)
+  // 已成功解析过的文件：与当前 importFile 不一致时禁止直接导入旧预览
+  const [importParsedFile, setImportParsedFile] = useState<File | null>(null)
   const [importRows, setImportRows] = useState<ImportedTicketRow[]>([])
   const [importWarnings, setImportWarnings] = useState<string[]>([])
   const [importReplace, setImportReplace] = useState(false)
@@ -151,6 +153,7 @@ export function OwnedTickets() {
     setImportAccount('')
     setImportTemplate('')
     setImportFile(null)
+    setImportParsedFile(null)
     setImportRows([])
     setImportWarnings([])
     setImportReplace(false)
@@ -166,6 +169,7 @@ export function OwnedTickets() {
     try {
       const r = await importPreview(importFile, importAccount, importTemplate.trim())
       if (r.success && r.data) {
+        setImportParsedFile(importFile)
         setImportRows(r.data.rows || [])
         setImportWarnings(r.data.warnings || [])
         if (!(r.data.rows || []).length) {
@@ -182,6 +186,10 @@ export function OwnedTickets() {
   }
 
   const doImportCommit = async () => {
+    if (!importParsedFile || importParsedFile !== importFile) {
+      addToast({ type: 'error', message: '文件已更换，请先点『解析预览』' })
+      return
+    }
     if (!importRows.length) {
       addToast({ type: 'error', message: '请先解析预览，确认有数据后再导入' })
       return
@@ -389,17 +397,31 @@ export function OwnedTickets() {
                   <input
                     type="file"
                     accept=".xlsx,.xls,.csv"
-                    onChange={(e) => setImportFile(e.target.files?.[0] || null)}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0] || null
+                      setImportFile(file)
+                      setImportParsedFile(null)
+                      setImportRows([])        // 清空上一份文件的预览，避免误导入
+                      setImportWarnings([])
+                    }}
                     className="mt-1 w-full text-sm"
                   />
+                  <div className="mt-1 text-xs text-slate-500">
+                    {importFile
+                      ? `${importFile.name} · 大小 ${(importFile.size / 1024).toFixed(1)} KB（${importFile.size} bytes） · 修改时间 ${new Date(importFile.lastModified).toLocaleString()}`
+                      : '未选择文件'}
+                  </div>
                 </label>
-                <button
-                  onClick={doImportPreview}
-                  disabled={importParsing || importSaving}
-                  className="btn-ios-secondary whitespace-nowrap"
-                >
-                  {importParsing ? '解析中...' : '解析预览'}
-                </button>
+                <div className="flex flex-col items-end gap-1">
+                  <button
+                    onClick={doImportPreview}
+                    disabled={importParsing || importSaving}
+                    className="btn-ios-secondary whitespace-nowrap"
+                  >
+                    {importParsing ? '解析中...' : '解析预览'}
+                  </button>
+                  <span className="text-xs text-slate-400 whitespace-nowrap">换文件后需重新点解析预览</span>
+                </div>
               </div>
               <label className="flex items-center gap-2 text-xs text-slate-500">
                 <input type="checkbox" checked={importReplace} onChange={(e) => setImportReplace(e.target.checked)} />
