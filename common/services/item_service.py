@@ -203,9 +203,10 @@ class ItemService:
         is_polished: bool | None = None,
         is_multi_spec: bool | None = None,
         multi_quantity_delivery: bool | None = None,
+        include_offline: bool = False,
     ) -> tuple[list[dict], int]:
         """获取商品列表（分页），支持多条件筛选
-        
+
         Args:
             owner_id: 用户ID，None表示查询所有用户（管理员）
             account_id: 账号ID（可选）
@@ -215,7 +216,8 @@ class ItemService:
             is_polished: 是否擦亮筛选
             is_multi_spec: 多规格筛选
             multi_quantity_delivery: 多数量发货筛选
-            
+            include_offline: 是否包含已下架商品，默认 False（下架商品不再显示在商品管理列表）
+
         Returns:
             (商品列表, 总数)
         """
@@ -229,6 +231,9 @@ class ItemService:
         conditions = []
         if owner_id is not None:
             conditions.append(XYCatalogItem.owner_id == owner_id)
+        # 下架商品默认不显示在商品管理列表；仅在显式 include_offline=True 时放行。
+        if not include_offline:
+            conditions.append(XYCatalogItem.is_offline == False)  # noqa: E712
         if account_id:
             conditions.append(XYAccount.account_id == account_id)
         if keyword and keyword.strip():
@@ -420,10 +425,20 @@ class ItemService:
             )
 
     async def _mark_absent_items_offline(self, account: XYAccount, fetched_item_ids: set[str]) -> int:
-        """把本次完整同步未抓到的本地商品标记为已下架（只打标，不删除数据）。"""
+        """把本次完整同步未抓到的本地商品标记为已下架（只打标，不删除数据）。
+
+        注意：本方法在 save_fetched_items 之后调用，那一步对每个商品都 commit()，
+        会把传入的 account ORM 对象标记为 expired；此时直接读 account.owner_id / id
+        会触发 SQLAlchemy 同步 IO 而抛 MissingGreenlet（异步会话不能用同步加载）。
+        因此这里先 refresh 一次，把需要的字段重新载入。
+        """
+        await self.session.refresh(account)
+        owner_id = account.owner_id
+        account_pk = account.id
+        account_id = str(account.account_id)  # commit 后 account 会再次过期，先缓存用于日志
         stmt = select(XYCatalogItem).where(
-            XYCatalogItem.owner_id == account.owner_id,
-            XYCatalogItem.account_pk == account.id,
+            XYCatalogItem.owner_id == owner_id,
+            XYCatalogItem.account_pk == account_pk,
             XYCatalogItem.is_offline == False,  # noqa: E712 - 明确过滤未标记行
         )
         if fetched_item_ids:
@@ -435,7 +450,7 @@ class ItemService:
             row.is_offline = True
         await self.session.commit()
         logger.info(
-            f"账号[{account.account_id}]完整同步完成，回收标记 {len(rows)} 个缺席商品为已下架"
+            f"账号[{account_id}]完整同步完成，回收标记 {len(rows)} 个缺席商品为已下架"
             f"（保留本地数据，仅供选项列表过滤）"
         )
         return len(rows)
@@ -449,6 +464,10 @@ class ItemService:
         required_title_keyword: str | None = None,
     ) -> dict[str, Any]:
         """抓取指定账号全部商品并入库（实际实现，调用方需已持有账号锁）"""
+        # 提前缓存 account 的标量字段：本方法内 save_fetched_items 会逐条 commit()，
+        # commit 会让 ORM 对象过期；之后再读 account.account_id 会触发同步 IO 抛
+        # MissingGreenlet（AsyncSession 不支持同步加载）。全程改用这个局部值。
+        account_id = str(account.account_id)
         myid = self._resolve_account_fetch_user_id(account)
         normalized_required_title_keyword = str(required_title_keyword or "").strip()
 
@@ -463,23 +482,23 @@ class ItemService:
             page_number = 1
             while True:
                 if max_pages and page_number > max_pages:
-                    logger.info(f"账号[{account.account_id}]商品同步达到最大页数限制 {max_pages}，停止获取")
+                    logger.info(f"账号[{account_id}]商品同步达到最大页数限制 {max_pages}，停止获取")
                     full_scan_completed = False
                     break
 
-                logger.info(f"账号[{account.account_id}]商品同步正在获取第 {page_number} 页")
+                logger.info(f"账号[{account_id}]商品同步正在获取第 {page_number} 页")
                 result = await manager.get_item_list_info(page_number, page_size, myid=myid)
 
                 if not result or not result.get("success"):
                     message = ""
                     if isinstance(result, dict):
                         message = result.get("message") or result.get("error") or ""
-                    logger.error(f"账号[{account.account_id}]商品同步获取第 {page_number} 页失败: {result}")
+                    logger.error(f"账号[{account_id}]商品同步获取第 {page_number} 页失败: {result}")
                     return {"success": False, "message": message or f"获取第 {page_number} 页商品失败"}
 
                 items = result.get("items") or []
                 if not items:
-                    logger.info(f"账号[{account.account_id}]商品同步第 {page_number} 页无数据，结束获取")
+                    logger.info(f"账号[{account_id}]商品同步第 {page_number} 页无数据，结束获取")
                     break
 
                 valid_items, skipped_count = self._collect_valid_item_entries(items)
@@ -513,7 +532,7 @@ class ItemService:
                 fetched_pages = page_number
 
                 logger.info(
-                    f"账号[{account.account_id}]商品同步第{page_number}页完成，本页{len(items)}件，"
+                    f"账号[{account_id}]商品同步第{page_number}页完成，本页{len(items)}件，"
                     f"累计抓取{len(fetched_items)}件，整页已存在={page_all_existing}，"
                     f"命中目标商品={page_matches_required_title}"
                 )
@@ -529,12 +548,12 @@ class ItemService:
                         or matched_required_title_keyword
                     )
                 ):
-                    logger.info(f"账号[{account.account_id}]商品同步命中整页已存在且无字段变更，停止继续获取后续页面")
+                    logger.info(f"账号[{account_id}]商品同步命中整页已存在且无字段变更，停止继续获取后续页面")
                     full_scan_completed = False
                     break
 
                 if len(items) < page_size:
-                    logger.info(f"账号[{account.account_id}]商品同步第 {page_number} 页数量少于页大小，结束获取")
+                    logger.info(f"账号[{account_id}]商品同步第 {page_number} 页数量少于页大小，结束获取")
                     break
 
                 page_number += 1
@@ -555,7 +574,7 @@ class ItemService:
                 offline_marked_count = await self._mark_absent_items_offline(account, fetched_item_ids)
             except Exception as exc:
                 await self.session.rollback()
-                logger.warning(f"账号[{account.account_id}]缺席回收标记失败，不影响本次同步结果: {exc}")
+                logger.warning(f"账号[{account_id}]缺席回收标记失败，不影响本次同步结果: {exc}")
 
         return {
             "success": True,
@@ -570,12 +589,22 @@ class ItemService:
 
     async def fetch_all_items_from_accounts(
         self,
-        accounts: list[XYAccount],
+        account_ids: list[str] | None = None,
+        accounts: list[XYAccount] | None = None,
+        owner_id: int | None = None,
         page_size: int = 20,
         max_pages: int | None = None,
     ) -> dict[str, Any]:
-        """按账号列表批量抓取全部商品并汇总结果"""
-        if not accounts:
+        """按账号批量抓取全部商品并汇总结果。
+
+        优先接收 account_ids（纯字符串），在本服务自己的 session 里重新查账号对象，
+        避免上游传入的 ORM 对象 detached 导致读取属性时抛 MissingGreenlet。
+        旧调用方仍可传 accounts（兼容）。
+        """
+        target_ids = [str(x) for x in (account_ids or [])]
+        if not target_ids and accounts:
+            target_ids = [str(a.account_id) for a in accounts]
+        if not target_ids:
             return {
                 "success": False,
                 "message": "当前范围内没有可获取商品的账号",
@@ -594,19 +623,29 @@ class ItemService:
         saved_count = 0
         success_account_count = 0
 
-        for account in accounts:
+        # 每个账号用独立 session：同步过程会 commit 多次，若多个账号共用一个
+        # session，前一个账号提交后其它账号对象会过期，触发 MissingGreenlet。
+        from common.db.session import async_session_maker
+        for account_id in target_ids:
             try:
-                result = await self.fetch_all_items_from_account(
-                    account=account,
-                    page_size=page_size,
-                    max_pages=max_pages,
-                )
+                async with async_session_maker() as account_session:
+                    stmt = select(XYAccount).where(XYAccount.account_id == account_id)
+                    if owner_id is not None:
+                        stmt = stmt.where(XYAccount.owner_id == owner_id)
+                    account = (await account_session.execute(stmt)).scalars().first()
+                    if account is None:
+                        raise ValueError("账号不存在")
+                    svc = type(self)(account_session)
+                    result = await svc.fetch_all_items_from_account(
+                        account=account,
+                        page_size=page_size,
+                        max_pages=max_pages,
+                    )
                 account_success = bool(result.get("success"))
                 account_total_count = int(result.get("total_count") or 0)
                 account_saved_count = int(result.get("saved_count") or 0)
                 account_message = str(result.get("message") or "")
             except Exception as exc:
-                await self.session.rollback()
                 account_success = False
                 account_total_count = 0
                 account_saved_count = 0
@@ -617,11 +656,11 @@ class ItemService:
                 total_count += account_total_count
                 saved_count += account_saved_count
             else:
-                failed_accounts.append(f"{account.account_id}: {account_message or '获取商品失败'}")
+                failed_accounts.append(f"{account_id}: {account_message or '获取商品失败'}")
 
             account_results.append(
                 {
-                    "cookie_id": account.account_id,
+                    "cookie_id": account_id,
                     "success": account_success,
                     "message": account_message,
                     "total_count": account_total_count,
@@ -629,7 +668,7 @@ class ItemService:
                 }
             )
 
-        failed_account_count = len(accounts) - success_account_count
+        failed_account_count = len(target_ids) - success_account_count
         if success_account_count == 0:
             message = f"获取所有账号商品失败，共 {failed_account_count} 个账号执行失败"
             success = False
@@ -643,7 +682,7 @@ class ItemService:
         return {
             "success": success,
             "message": message,
-            "account_count": len(accounts),
+            "account_count": len(target_ids),
             "success_account_count": success_account_count,
             "failed_account_count": failed_account_count,
             "total_count": total_count,
@@ -687,6 +726,8 @@ class ItemService:
         返回 (是否保存成功, 是否有实际字段变更)；
         单个商品失败只回滚自身，不抛出异常，由调用方继续处理其余商品。
         """
+        # commit/rollback 后 account 会过期，先缓存标量字段供异常分支日志使用。
+        account_id = str(account.account_id)
         try:
             has_changes = await self._apply_single_item(account, item_id, item)
             if has_changes:
@@ -695,7 +736,7 @@ class ItemService:
         except IntegrityError:
             await self.session.rollback()
             logger.info(
-                f"账号[{account.account_id}]商品 {item_id} 保存命中唯一约束，转为更新已存在记录后重试"
+                f"账号[{account_id}]商品 {item_id} 保存命中唯一约束，转为更新已存在记录后重试"
             )
             try:
                 has_changes = await self._apply_single_item(account, item_id, item)
@@ -705,13 +746,13 @@ class ItemService:
             except Exception as exc:
                 await self.session.rollback()
                 logger.warning(
-                    f"账号[{account.account_id}]商品 {item_id} 重试更新仍失败，跳过该商品: {exc}"
+                    f"账号[{account_id}]商品 {item_id} 重试更新仍失败，跳过该商品: {exc}"
                 )
                 return False, False
         except Exception as exc:
             await self.session.rollback()
             logger.warning(
-                f"账号[{account.account_id}]商品 {item_id} 保存失败，跳过该商品: {exc}"
+                f"账号[{account_id}]商品 {item_id} 保存失败，跳过该商品: {exc}"
             )
             return False, False
 

@@ -112,6 +112,7 @@ async def list_items_paginated(
     is_polished: bool | None = Query(default=None, description="是否擦亮筛选"),
     is_multi_spec: bool | None = Query(default=None, description="多规格筛选"),
     multi_quantity_delivery: bool | None = Query(default=None, description="多数量发货筛选"),
+    include_offline: bool = Query(default=False, description="是否包含已下架商品，默认不包含"),
     current_user: User = Depends(deps.get_current_active_user),
     item_service: ItemService = Depends(deps.get_item_service),
 ):
@@ -124,6 +125,7 @@ async def list_items_paginated(
     - is_polished: 是否擦亮（true/false）
     - is_multi_spec: 多规格（true/false）
     - multi_quantity_delivery: 多数量发货（true/false）
+    - include_offline: 是否包含已下架商品（默认 false，下架商品不显示）
     """
     owner_id, _ = resolve_owner_scope(current_user)
     items, total = await item_service.list_items_paginated(
@@ -135,6 +137,7 @@ async def list_items_paginated(
         is_polished=is_polished,
         is_multi_spec=is_multi_spec,
         multi_quantity_delivery=multi_quantity_delivery,
+        include_offline=include_offline,
     )
     
     return {
@@ -1311,9 +1314,17 @@ async def fetch_all_items_from_account(
             max_pages=max_pages,
         )
 
-    accounts = await account_service.list_accounts(owner_id)
+    # 只查 account_id 字符串列：list_accounts 返回的 ORM 对象可能 detached，
+    # 直接读属性会把 detached 状态带进 item_service 触发 MissingGreenlet。
+    from common.models import XYAccount
+    from sqlalchemy import select as _select
+    stmt = _select(XYAccount.account_id)
+    if owner_id is not None:
+        stmt = stmt.where(XYAccount.owner_id == owner_id)
+    account_ids = [str(r[0]) for r in (await item_service.session.execute(stmt)).all()]
     return await item_service.fetch_all_items_from_accounts(
-        accounts=accounts,
+        account_ids=account_ids,
+        owner_id=owner_id,
         page_size=page_size,
         max_pages=max_pages,
     )
