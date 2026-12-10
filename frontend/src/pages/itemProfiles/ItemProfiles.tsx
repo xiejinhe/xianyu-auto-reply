@@ -19,6 +19,7 @@ import {
 import { useUIStore } from '@/store/uiStore'
 import { ConfirmModal } from '@/components/common/ConfirmModal'
 import { getApiErrorMessage } from '@/utils/request'
+import { expandDateRanges } from '@/utils/dateRanges'
 import { listOwnedTickets, type OwnedTicket } from '@/api/ownedTickets'
 
 const ROUNDS = ['一开', '二开', '三开']
@@ -139,6 +140,7 @@ export function ItemProfiles() {
   const [bulkRound, setBulkRound] = useState('一开')
   const [bulkSeat, setBulkSeat] = useState('单机')
   const [parsing, setParsing] = useState(false)
+  const [showDatesText, setShowDatesText] = useState('')
 
   const optionMap = useMemo(() => {
     const m = new Map<string, ItemOption>()
@@ -166,6 +168,13 @@ export function ItemProfiles() {
   }
 
   useEffect(() => { load() }, [])
+
+  // 档案加载 / 标题识别 / 保存回写时同步输入框原文；用户正在输入的原文不受影响
+  useEffect(() => {
+    const joined = (form.show_dates || []).join(', ')
+    if (expandDateRanges(showDatesText).join('|') !== joined) setShowDatesText(joined)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [form.show_dates])
 
   const filtered = profiles.filter(p => {
     const kw = search.trim().toLowerCase()
@@ -195,6 +204,13 @@ export function ItemProfiles() {
   const update = <K extends keyof ItemProfile>(key: K, value: ItemProfile[K]) => {
     setForm(prev => ({ ...prev, [key]: value }))
     setDirty(true)
+  }
+
+  /** 把粘贴的日期串展开并写回表单；输入框保留原文，下面用胶囊展示规范化结果 */
+  const normalizeDates = () => {
+    const next = expandDateRanges(showDatesText)
+    update('show_dates', next)
+    setShowDatesText(next.join(', '))
   }
 
   /** 模板ID新字段是真相源，同时镜像旧字段给老链路/老客户端兜底 */
@@ -610,9 +626,26 @@ export function ItemProfiles() {
                   <input className="input-ios w-full text-xs" value={form.venue} onChange={e => update('venue', e.target.value)} placeholder="如 亚洲博览馆" />
                 </Field>
               </div>
-              <Field label="演出日期" hint="逗号分隔">
-                <input className="input-ios w-full text-xs" value={form.show_dates.join(', ')}
-                  onChange={e => update('show_dates', e.target.value.split(/[,，]/).map(s => s.trim()).filter(Boolean))} placeholder="12/20, 12/24" />
+              <Field label="演出日期" hint="支持 2026-12-18~21、23~26、31、01-02~05；输入后点「整理日期」展开">
+                <div className="space-y-2">
+                  <div className="flex gap-2">
+                    <input className="input-ios w-full text-xs" value={showDatesText}
+                      onChange={e => setShowDatesText(e.target.value)} onBlur={normalizeDates}
+                      placeholder="2026-12-18~21、23~26、01-02~05" />
+                    <button type="button" className="btn-ios-secondary btn-sm whitespace-nowrap"
+                      onClick={normalizeDates}>整理日期</button>
+                  </div>
+                  {!!form.show_dates.length && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {form.show_dates.map((d, i) => (
+                        <span key={`${d}-${i}`}
+                          className="text-[10px] px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
+                          {d}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </Field>
               <Field label="票面 / 票档（资料库）"
                 hint="告诉 AI 客户说的「980」是内场还是看台。这里不定价，只是帮 AI 听懂；按区域定价时可以不填。">

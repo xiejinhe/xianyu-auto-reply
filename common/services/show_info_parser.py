@@ -11,6 +11,8 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Optional
 
+from common.services.date_ranges import expand_date_ranges
+
 # 常见城市：标题前缀匹配，长名放前面避免「深圳」先吃掉「深圳市」
 _CITIES = [
     "香港", "澳门", "北京", "上海", "广州", "深圳", "杭州", "成都", "南京", "武汉",
@@ -33,22 +35,12 @@ _WORDS_RE = re.compile(r"[\u4e00-\u9fa5A-Za-z][\u4e00-\u9fa5A-Za-z0-9&.·\-']{1,
 
 
 def _extract_dates(title: str) -> List[str]:
-    """抽演出日期，统一成 M/D 形式。支持 2026.12.18 / 12月18号 / 12/18 / 12-18。"""
-    out: List[str] = []
-    text = title.replace("年", ".").replace("月", ".").replace("日", "").replace("号", "")
-    # 完整日期 2026.12.18 / 2026-12-18
-    for m in re.finditer(r"(?:20\d{2})[.\-/](\d{1,2})[.\-/](\d{1,2})", text):
-        month, day = int(m.group(1)), int(m.group(2))
-        if 1 <= month <= 12 and 1 <= day <= 31:
-            out.append(f"{month}/{day}")
-    # 裸月日 12.18 / 12-18 / 12/18
-    for m in re.finditer(r"(?<!\d)(\d{1,2})[.\-/](\d{1,2})(?!\d)", text):
-        month, day = int(m.group(1)), int(m.group(2))
-        if 1 <= month <= 12 and 1 <= day <= 31:
-            out.append(f"{month}/{day}")
-    # 中文 X月X号（上面已经替换，这里兜底不重复）
-    # 去重保序
-    return list(dict.fromkeys(out))
+    """抽演出日期，统一成稳定日期 key（YYYY.M.D / M.D / D）。
+
+    复用日期串展开规则，标题里的「12-18~21、23~26」也能整段展开，
+    不再只挑出每段第一个日期。时间点和区间号不会被当成日期。
+    """
+    return expand_date_ranges(title)
 
 
 def _extract_city(title: str) -> str:
@@ -141,13 +133,9 @@ async def enrich_from_damai(artist: str, city: str = "") -> Dict[str, Any]:
         times = str(row.get("showtime") or "").strip()
         result: Dict[str, Any] = {"venue": venue, "show_name": name, "show_time": times, "source": "damai"}
         # 演出时间里若有日期，补进标题解析结果（由调用方合并）
-        found = []
-        for m in re.finditer(r"(?:20\d{2}[-./])?(\d{1,2})[-./月](\d{1,2})", times):
-            mo, d = int(m.group(1)), int(m.group(2))
-            if 1 <= mo <= 12 and 1 <= d <= 31:
-                found.append(f"{mo}/{d}")
+        found = expand_date_ranges(times)[:12]
         if found:
-            result["dates"] = list(dict.fromkeys(found))[:12]
+            result["dates"] = found
         return result
     except Exception as e:
         return {"error": f"大麦查询失败：{e}"}

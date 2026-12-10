@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_current_active_user, get_db_session
 from common.models import ItemProfile, SystemSetting, User, XYAccount
 from common.schemas.common import ApiResponse
+from common.services.date_ranges import normalize_show_dates
 from common.services.item_profile_service import normalize_face_values, normalize_targets
 from common.services.quote_route import (
     FIELD_LEGACY_TEMPLATE_ID,
@@ -99,7 +100,7 @@ def _data(p: ItemProfile) -> dict:
         FIELD_OWNED_TICKET_IDS: _int_list(getattr(p, FIELD_OWNED_TICKET_IDS, None)),
         "artist": p.artist or "",
         "venue": p.venue or "",
-        "show_dates": _json_list(p.show_dates),
+        "show_dates": normalize_show_dates(p.show_dates),
         "face_values": normalize_face_values(p.face_values),
         "seat_notes": p.seat_notes or "",
         "area_notes": p.area_notes or "",
@@ -143,7 +144,7 @@ class ProfileRequest(BaseModel):
     owned_ticket_ids: list = []
     artist: str = ""
     venue: str = ""
-    show_dates: list = []
+    show_dates: list | str = []   # 兼容整串粘贴与数组两种入参
     face_values: list = []
     seat_notes: str = ""
     area_notes: str = ""
@@ -179,11 +180,13 @@ def _normalize_payload(payload: ProfileRequest) -> dict:
     data["account_id"] = targets[0]["account_id"]
     data["item_id"] = targets[0]["item_id"]
     data["name"] = str(data.get("name") or "").strip() or str(data.get("artist") or "").strip()
-    # show_dates / face_values 允许「12/20,12/24」这类逗号串
-    for key in ("show_dates", "face_values"):
-        val = data.get(key)
-        if isinstance(val, str):
-            data[key] = [x.strip() for x in val.replace("，", ",").split(",") if x.strip()]
+    # 演出日期：整串粘贴（12-18~21、23~26…）在这里展开成逐日 key；
+    # 老数据/老客户端传来的数组走同一个兼容层，解析不出来时原样保留不炸。
+    data["show_dates"] = normalize_show_dates(data.get("show_dates"))
+    # 票面仍按「12/20,12/24」这类逗号串切（票面不是日期，不展开）
+    val = data.get("face_values")
+    if isinstance(val, str):
+        data["face_values"] = [x.strip() for x in val.replace("，", ",").split(",") if x.strip()]
     # 票面清单：资料库语义，标注每个票面属于内场还是看台
     data["face_values"] = normalize_face_values(data.get("face_values"))
     # 代拍价目表：确保数值字段是数字、范围合法（min<=max）
