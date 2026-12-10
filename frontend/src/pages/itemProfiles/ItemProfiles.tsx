@@ -453,10 +453,19 @@ export function ItemProfiles() {
   const selectableVisibleTickets = visibleOwnedTickets.filter(isOwnedTicketSelectable)
   const allVisibleSelected = selectableVisibleTickets.length > 0 &&
     selectableVisibleTickets.every(t => (form.owned_ticket_ids || []).includes(t.id))
+  // 半选态：筛出的票只勾了一部分（全勾由 checked 显示，不显示半选）
+  const someVisibleSelected = !allVisibleSelected &&
+    selectableVisibleTickets.some(t => (form.owned_ticket_ids || []).includes(t.id))
+  // 全选 / 一键取消：只作用于当前筛出的可勾选票，不动搜索范围外已勾的票
   const selectAllVisibleTickets = () => {
     const cur = form.owned_ticket_ids || []
-    const missing = selectableVisibleTickets.filter(t => !cur.includes(t.id)).map(t => t.id)
-    if (missing.length) update('owned_ticket_ids', [...cur, ...missing])
+    const ids = selectableVisibleTickets.map(t => t.id)
+    if (allVisibleSelected) {
+      const remove = new Set(ids)
+      update('owned_ticket_ids', cur.filter(id => !remove.has(id)))
+    } else {
+      update('owned_ticket_ids', [...new Set([...cur, ...ids])])
+    }
   }
 
   return (
@@ -847,10 +856,12 @@ export function ItemProfiles() {
                         className="input-ios w-full text-xs pl-9" />
                     </div>
                     <div className="flex items-center gap-3 px-1">
-                      <label className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 cursor-pointer">
+                      <label className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 cursor-pointer"
+                        title={allVisibleSelected ? '点击取消勾选当前筛出的票' : '点击勾选当前筛出的全部票'}>
                         <input type="checkbox" checked={allVisibleSelected}
+                          ref={el => { if (el) el.indeterminate = someVisibleSelected }}
                           disabled={!selectableVisibleTickets.length} onChange={selectAllVisibleTickets} />
-                        全选筛出结果
+                        {allVisibleSelected ? '取消筛出结果' : '全选筛出结果'}
                       </label>
                       <span className="text-[11px] text-slate-400">
                         筛出 {visibleOwnedTickets.length} 张（可勾选 {selectableVisibleTickets.length} 张）
