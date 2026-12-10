@@ -6,6 +6,7 @@
  * 纸质票走微信群实时行情；代拍走本页价目表，不查群。
  */
 import { useState, useEffect, useMemo } from 'react'
+import { useNavigate } from 'react-router-dom'
 import {
   RefreshCw, Plus, Trash2, Save, Upload, Shield, Eye, X, FileDown, BookOpen,
   Link2, Check, Search, Sparkles, Package, CheckCircle2, Ticket,
@@ -111,6 +112,7 @@ function TypeCard({ active, onClick, title, desc, icon }: {
 
 export function ItemProfiles() {
   const { addToast } = useUIStore()
+  const navigate = useNavigate()
   const [loading, setLoading] = useState(true)
   const [profiles, setProfiles] = useState<ItemProfile[]>([])
   const [options, setOptions] = useState<ItemOption[]>([])
@@ -287,6 +289,19 @@ export function ItemProfiles() {
     } finally {
       e.target.value = ''
     }
+  }
+
+  // 带这份档案的账号/模板/商品跳到沙盒试聊，避免老板手动选错模板测不到群票价
+  const tryChatThisProfile = () => {
+    const target = form.targets?.[0]
+    const accountId = target?.account_id || form.account_id || ''
+    const templateId = form.ticket_template_id || form.template_id || ''
+    const itemId = target?.item_id || form.item_id || ''
+    const qs = new URLSearchParams({ preview: '1' })
+    if (accountId) qs.set('account', accountId)
+    if (templateId) qs.set('template', templateId)
+    if (itemId) qs.set('item', itemId)
+    navigate(`/ai-global?${qs.toString()}`)
   }
 
   const showPreview = () => {
@@ -563,6 +578,7 @@ export function ItemProfiles() {
             {/* 档案标题卡 */}
             <Card tone="blue" extra={
               <div className="flex items-center gap-2">
+                <button className="btn-ios-primary btn-sm" onClick={tryChatThisProfile} title="带上这份档案的账号/模板/商品去沙盒试聊（不发消息）"><Sparkles className="w-3.5 h-3.5" /> 试聊此档案</button>
                 <button className="btn-ios-secondary btn-sm" onClick={showPreview}><Eye className="w-3.5 h-3.5" /> 看 AI 收到什么</button>
                 {form.id && <button className="btn-ios-danger btn-sm" onClick={() => setDeleteTarget(form)}><Trash2 className="w-3.5 h-3.5" /> 删除</button>}
               </div>

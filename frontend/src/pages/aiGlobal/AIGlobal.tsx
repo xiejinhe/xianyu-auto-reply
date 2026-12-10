@@ -101,13 +101,16 @@ export function AIGlobal() {
   const [pendingRows, setPendingRows] = useState<PendingConfirm[]>([])
 
   // 沙盒试聊：你当客户，它按线上同一条链路回话，但不发给任何人
+  // 从商品档案页「试聊此档案」跳过来时，URL 带 account/template/item，预填好不用手选
+  const pvUrlParams = new URLSearchParams(window.location.search)
+  const pvFromProfile = pvUrlParams.get('preview') === '1'
   const [pvAccounts, setPvAccounts] = useState<CookieOption[]>([])
   const [pvTemplates, setPvTemplates] = useState<TicketTemplateOption[]>([])
   const [pvItemOptions, setPvItemOptions] = useState<ItemOption[]>([])
   const [pvCases, setPvCases] = useState<Array<Record<string, any>>>([])
-  const [pvAccount, setPvAccount] = useState('2207900297890')
-  const [pvTemplateId, setPvTemplateId] = useState('')
-  const [pvItemId, setPvItemId] = useState('')
+  const [pvAccount, setPvAccount] = useState(pvUrlParams.get('account') || '2207900297890')
+  const [pvTemplateId, setPvTemplateId] = useState(pvUrlParams.get('template') || '')
+  const [pvItemId, setPvItemId] = useState(pvUrlParams.get('item') || '')
   const [pvInput, setPvInput] = useState('')
   const [pvTurns, setPvTurns] = useState<PreviewTurn[]>([])
   const [pvSending, setPvSending] = useState(false)
@@ -161,6 +164,16 @@ export function AIGlobal() {
       })
       .catch(() => undefined)
   }, [])
+
+  // 从档案页跳进来时，直接滚到沙盒区，省得老板在长页面里找
+  useEffect(() => {
+    if (pvFromProfile) {
+      const t = window.setTimeout(() => {
+        document.getElementById('ai-sandbox')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      }, 150)
+      return () => window.clearTimeout(t)
+    }
+  }, [pvFromProfile])
 
   // 沙盒试聊的两个下拉：选名字就行，不用手填 ID
   useEffect(() => {
@@ -660,6 +673,7 @@ export function AIGlobal() {
         <div className="flex items-center gap-2 mb-1">
           <FlaskConical className="w-4 h-4 text-emerald-600" />
           <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">沙盒试聊（不发消息，随便试）</h3>
+          {pvFromProfile && <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300">已从商品档案带入账号/模板/商品</span>}
         </div>
         <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
           你打字当客户，它走的是线上同一条链路：账号设置 → 票务报价 → 拼提示词 → 模型 → 价格和红线闸门。
