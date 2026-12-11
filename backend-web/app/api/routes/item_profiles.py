@@ -24,7 +24,9 @@ from app.api.deps import get_current_active_user, get_db_session
 from common.models import ItemProfile, SystemSetting, User, XYAccount
 from common.schemas.common import ApiResponse
 from common.services.date_ranges import normalize_show_dates
-from common.services.item_profile_service import normalize_face_values, normalize_targets
+from common.services.item_profile_service import (
+    normalize_face_values, normalize_sessions, normalize_targets,
+)
 from common.services.quote_route import (
     FIELD_LEGACY_TEMPLATE_ID,
     FIELD_OWNED_TICKET_IDS,
@@ -37,6 +39,25 @@ from common.utils.auth_scope import resolve_owner_scope
 router = APIRouter(prefix="/item-profiles")
 
 EDIT_USERS_KEY = "item_profile.editable_users"
+
+# 一行价目表的身份键：同一场次+区域+票面+批次+座位只保留一条（后导入的覆盖价格）
+_PRICE_ROW_KEYS = ("session", "area", "face", "round", "seat_type")
+
+
+def _merge_price_rows(old: Any, incoming: list) -> list:
+    """把新导入的价目表行合并进旧表，按身份键去重覆盖，不整表清空。"""
+    out: list = []
+    index: dict[tuple, int] = {}
+    for row in list(old or []) + list(incoming or []):
+        if not isinstance(row, dict):
+            continue
+        key = tuple(str(row.get(k) or "").strip() for k in _PRICE_ROW_KEYS)
+        if key in index:
+            out[index[key]] = row
+        else:
+            index[key] = len(out)
+            out.append(row)
+    return out
 
 
 def _int_list(value: Any) -> list:
@@ -101,6 +122,7 @@ def _data(p: ItemProfile) -> dict:
         "artist": p.artist or "",
         "venue": p.venue or "",
         "show_dates": normalize_show_dates(p.show_dates),
+        "show_sessions": normalize_sessions(getattr(p, "show_sessions", None)),
         "face_values": normalize_face_values(p.face_values),
         "seat_notes": p.seat_notes or "",
         "area_notes": p.area_notes or "",
@@ -145,6 +167,7 @@ class ProfileRequest(BaseModel):
     artist: str = ""
     venue: str = ""
     show_dates: list | str = []   # 兼容整串粘贴与数组两种入参
+    show_sessions: list = []      # 演出场次：[{name, aliases, dates}]
     face_values: list = []
     seat_notes: str = ""
     area_notes: str = ""
@@ -183,6 +206,8 @@ def _normalize_payload(payload: ProfileRequest) -> dict:
     # 演出日期：整串粘贴（12-18~21、23~26…）在这里展开成逐日 key；
     # 老数据/老客户端传来的数组走同一个兼容层，解析不出来时原样保留不炸。
     data["show_dates"] = normalize_show_dates(data.get("show_dates"))
+    # 演出场次：名称/别名/日期资料库，客户口语靠它翻译成场次名
+    data["show_sessions"] = normalize_sessions(data.get("show_sessions"))
     # 票面仍按「12/20,12/24」这类逗号串切（票面不是日期，不展开）
     val = data.get("face_values")
     if isinstance(val, str):
@@ -203,6 +228,7 @@ def _normalize_payload(payload: ProfileRequest) -> dict:
         if mx < mn:
             mn, mx = mx, mn
         table.append({
+            "session": str(row.get("session") or "").strip(),
             "area": str(row.get("area") or "").strip(),
             "face": str(row.get("face") or "").strip(),
             "round": str(row.get("round") or "").strip(),
@@ -475,10 +501,12 @@ async def csv_template():
     area 是主定价维度（内场/看台），face 只有少数按票面定价的演出才填。
     """
     content = (
-        "account_id,item_id,area,face,round,seat_type,min,max\n"
-        "2207900297890,1104839433994,内场,,一开,单机,150,200\n"
-        "2207900297890,1104839433994,看台,,一开,单机,80,120\n"
-        "2207900297890,1104839433994,,980,一开,三连,300,400\n"
+        "account_id,item_id,session,area,face,round,seat_type,min,max\n"
+        "2207900297890,1104839433994,普通场,内场,,一开,单机,150,200\n"
+        "2207900297890,1104839433994,普通场,看台,,一开,单机,80,120\n"
+        "2207900297890,1104839433994,跨年场,内场,,一开,单机,400,600\n"
+        "2207900297890,1104839433994,跨年场,看台,,一开,单机,300,400\n"
+        "2207900297890,1104839433994,,,980,一开,三连,300,400\n"
     )
     return PlainTextResponse(
         content="\ufeff" + content,
@@ -493,9 +521,15 @@ async def batch_import_csv(
     current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db_session),
 ):
-    """批量导入代拍价目表。CSV 列：account_id,item_id,area,face,round,seat_type,min,max
+    """批量导入代拍价目表。
 
-    area 可留空（改按票面定价的演出只填 face）；face 同理可留空。
+    CSV 列：account_id,item_id,session,area,face,round,seat_type,min,max
+    （session=演出场次，可留空；老模板无此列也能导入）
+    area/face 可二选一留空。
+
+    导入按「场次+区域+票面+批次+座位」逐行合并进已有价目表，**不整表覆盖**——
+    否则先导入跨年场、再导普通场会把前一个场次的行全冲掉。
+    同时把 CSV 里出现的场次名自动补进档案的场次清单。
     """
     if not await _may_edit(db, current_user):
         return ApiResponse(success=False, message="你没有编辑商品档案的权限")
@@ -504,13 +538,16 @@ async def batch_import_csv(
     count = 0
     errors = []
     grouped: dict[tuple[str, str], list] = {}
+    sessions_by_target: dict[tuple[str, str], set[str]] = {}
     for idx, row in enumerate(reader, start=2):
         try:
             acc = (row.get("account_id") or "").strip()
             item = (row.get("item_id") or "").strip()
             if not acc or not item:
                 raise ValueError("缺 account_id 或 item_id")
+            session = (row.get("session") or "").strip()
             grouped.setdefault((acc, item), []).append({
+                "session": session,
                 "area": (row.get("area") or "").strip(),
                 "face": (row.get("face") or "").strip(),
                 "round": (row.get("round") or "").strip(),
@@ -518,20 +555,33 @@ async def batch_import_csv(
                 "min": row.get("min") or 0,
                 "max": row.get("max") or 0,
             })
+            if session:
+                sessions_by_target.setdefault((acc, item), set()).add(session)
         except Exception as e:
             errors.append(f"第{idx}行：{e}")
     existing = (await db.execute(select(ItemProfile))).scalars().all()
-    for (acc, item), table in grouped.items():
+    for (acc, item), incoming in grouped.items():
         p = _find_by_target(existing, acc, item)
+        old = list(getattr(p, "price_table", None) or []) if p else []
+        merged = _merge_price_rows(old, incoming)
+        sessions = normalize_sessions(getattr(p, "show_sessions", None)) if p else []
+        have = {s["name"] for s in sessions}
+        for name in sorted(sessions_by_target.get((acc, item), set())):
+            if name not in have:
+                sessions.append({"name": name, "aliases": [], "dates": []})
+                have.add(name)
         if p:
             p.business_type = "daipai"
-            p.price_table = table
+            p.price_table = merged
+            if sessions:
+                p.show_sessions = sessions
         else:
             target = [{"account_id": acc, "item_id": item}]
             db.add(ItemProfile(
                 owner_id=current_user.id, name=acc, targets=target,
                 account_id=acc, item_id=item,
-                business_type="daipai", price_table=table,
+                business_type="daipai", price_table=merged,
+                show_sessions=sessions or None,
             ))
         count += 1
     await db.commit()

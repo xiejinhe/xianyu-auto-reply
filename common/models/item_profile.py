@@ -66,6 +66,11 @@ class ItemProfile(Base):
     artist: Mapped[str] = mapped_column(String(120), default="", comment="艺人/演出名")
     venue: Mapped[str] = mapped_column(String(160), default="", comment="场馆")
     show_dates: Mapped[list | None] = mapped_column(JSON, comment="演出日期列表")
+    # 演出场次清单（代拍用）：[{name, aliases, dates}]，如「跨年场 / 普通场」。
+    # 与开票批次 round（一开/二开/三开）是两个正交维度，别混用。
+    show_sessions: Mapped[list | None] = mapped_column(
+        JSON, comment="演出场次清单 [{name,aliases,dates}]（代拍分场次定价）"
+    )
     face_values: Mapped[list | None] = mapped_column(JSON, comment="票面清单（含 VIP/SVIP 票档）")
     seat_notes: Mapped[str] = mapped_column(Text, default="", comment="单机/连座/三连/四连等基础解释")
     area_notes: Mapped[str] = mapped_column(Text, default="", comment="区域/座次说明")

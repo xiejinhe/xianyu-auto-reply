@@ -2020,6 +2020,7 @@ class DatabaseInitializer:
                 artist VARCHAR(120) DEFAULT '' COMMENT '艺人/演出名',
                 venue VARCHAR(160) DEFAULT '' COMMENT '场馆',
                 show_dates JSON DEFAULT NULL COMMENT '演出日期列表',
+                show_sessions JSON DEFAULT NULL COMMENT '演出场次清单 [{name,aliases,dates}]（代拍分场次定价）',
                 face_values JSON DEFAULT NULL COMMENT '票面清单（含VIP/SVIP票档）',
                 seat_notes TEXT COMMENT '单机/连座/三连/四连等基础解释',
                 area_notes TEXT COMMENT '区域/座次说明',
@@ -2042,6 +2043,7 @@ class DatabaseInitializer:
             ("ticket_template_id", "VARCHAR(64) DEFAULT '' COMMENT '显式绑定的票务模板ID'", "template_id"),
             ("quote_route", "VARCHAR(20) DEFAULT 'auto' COMMENT '报价路由：auto/group_only/owned_only'", "ticket_template_id"),
             ("owned_ticket_ids", "JSON DEFAULT NULL COMMENT '可卖的自有票ID列表（勾选，公共池）'", "quote_route"),
+            ("show_sessions", "JSON DEFAULT NULL COMMENT '演出场次清单 [{name,aliases,dates}]（代拍分场次定价）'", "show_dates"),
         ],
         "xy_keyword_rules": [
             ("location_name", "VARCHAR(255) DEFAULT NULL COMMENT '站外联系方式定位名称'", "image_url"),

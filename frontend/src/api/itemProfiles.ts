@@ -13,6 +13,13 @@ export interface FaceValue {
   area: string
 }
 
+/** 演出场次：一个场次可用「名称 / 别名 / 日期」三种说法命中，与开票批次正交 */
+export interface ShowSession {
+  name: string
+  aliases: string[]
+  dates: string[]
+}
+
 export interface ItemProfile {
   id?: number
   name: string
@@ -31,6 +38,8 @@ export interface ItemProfile {
   artist: string
   venue: string
   show_dates: string[]
+  /** 演出场次清单（代拍分场次定价）：[{name, aliases, dates}] */
+  show_sessions: ShowSession[]
   face_values: FaceValue[]
   seat_notes: string
   area_notes: string
@@ -40,8 +49,9 @@ export interface ItemProfile {
   enabled: boolean
 }
 
-/** 代拍价目表一行：area 是主维度（内场/看台），face 只在少数按票面定价时填 */
+/** 代拍价目表一行：session=演出场次，area 是主维度（内场/看台），face 只在少数按票面定价时填 */
 export interface PriceRow {
+  session: string
   area: string
   face: string
   round: string
@@ -86,6 +96,20 @@ export function displayFaceValues(raw: any): FaceValue[] {
   })
 }
 
+/** 编辑态用：兼容老档案（无 show_sessions），并把别名/日期数组兜底成 [] */
+export function displaySessions(raw: any): ShowSession[] {
+  if (!Array.isArray(raw)) return []
+  return raw
+    .filter((s: any) => s && (typeof s === 'object' || typeof s === 'string'))
+    .map((s: any) => {
+      if (typeof s === 'string') return { name: s, aliases: [], dates: [] }
+      const list = (v: any): string[] => Array.isArray(v) ? v.map((x: any) => String(x ?? '').trim()).filter(Boolean)
+        : String(v ?? '').split(/[,，、\s]+/).map((x: string) => x.trim()).filter(Boolean)
+      return { name: String(s.name ?? s.session ?? ''), aliases: list(s.aliases), dates: list(s.dates) }
+    })
+    .filter((s: ShowSession) => s.name)
+}
+
 export const emptyProfile = (accountId = '', itemId = ''): ItemProfile => ({
   name: '',
   targets: accountId && itemId ? [{ account_id: accountId, item_id: itemId }] : [],
@@ -99,6 +123,7 @@ export const emptyProfile = (accountId = '', itemId = ''): ItemProfile => ({
   artist: '',
   venue: '',
   show_dates: [],
+  show_sessions: [],
   face_values: [],
   seat_notes: '',
   area_notes: '',

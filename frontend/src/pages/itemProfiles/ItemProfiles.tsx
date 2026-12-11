@@ -13,9 +13,9 @@ import {
 } from 'lucide-react'
 import {
   listProfiles, itemOptions, getProfileById, saveProfile, deleteProfileById,
-  templateOptions, getPermission, setPermission, batchImportCsv, normalizeFaceValues, displayFaceValues, parseTitle,
+  templateOptions, getPermission, setPermission, batchImportCsv, normalizeFaceValues, displayFaceValues, displaySessions, parseTitle,
   emptyProfile, type ItemProfile, type ItemOption, type ProfileTarget,
-  type PriceRow, type PermissionInfo, type FaceValue,
+  type PriceRow, type PermissionInfo, type FaceValue, type ShowSession,
 } from '@/api/itemProfiles'
 import { useUIStore } from '@/store/uiStore'
 import { ConfirmModal } from '@/components/common/ConfirmModal'
@@ -141,6 +141,8 @@ export function ItemProfiles() {
   const [bulkPriceText, setBulkPriceText] = useState('')
   const [bulkRound, setBulkRound] = useState('一开')
   const [bulkSeat, setBulkSeat] = useState('单机')
+  // 批量粘贴价目表时，本批归属的演出场次（可留空=默认/普通场）
+  const [bulkSession, setBulkSession] = useState('')
   const [parsing, setParsing] = useState(false)
   const [showDatesText, setShowDatesText] = useState('')
 
@@ -191,7 +193,12 @@ export function ItemProfiles() {
     setSelectedId(id)
     const p = await getProfileById(id).catch(() => null)
     if (p) {
-      setForm({ ...p, face_values: normalizeFaceValues(p.face_values) })
+      setForm({
+        ...p,
+        face_values: normalizeFaceValues(p.face_values),
+        show_sessions: displaySessions((p as any).show_sessions),
+        price_table: (p.price_table || []).map(r => ({ ...r, session: r.session || '' })),
+      })
       setDirty(false)
     }
   }
@@ -319,9 +326,17 @@ export function ItemProfiles() {
     if (form.area_notes) lines.push(`区域说明：${form.area_notes}`)
     if (form.extra_notes) lines.push(`补充：${form.extra_notes}`)
     if (form.business_type === 'daipai') {
+      const sessions = displaySessions(form.show_sessions)
+      if (sessions.length) {
+        lines.push('', '【演出场次（客户说名称/别名/日期都归到这一场）】')
+        sessions.forEach(s => {
+          const tokens = [s.name, ...(s.aliases || []), ...(s.dates || [])].filter(Boolean)
+          lines.push(`${tokens.join(' / ')}`)
+        })
+      }
       lines.push('', '【代拍价目表】')
       form.price_table.forEach(r => {
-        const label = [r.area, r.face, r.round, r.seat_type].filter(Boolean).join(' ')
+        const label = [r.session, r.area, r.face, r.round, r.seat_type].filter(Boolean).join(' ')
         lines.push(`${label}：${r.min === r.max ? r.max : `${r.min}~${r.max}`}`)
       })
       lines.push('', '【代拍规则答案】')
@@ -332,7 +347,27 @@ export function ItemProfiles() {
   }
 
   const addPriceRow = () => {
-    update('price_table', [...form.price_table, { area: '内场', face: '', round: '一开', seat_type: '单机', min: 0, max: 0 }])
+    update('price_table', [...form.price_table, { session: '', area: '内场', face: '', round: '一开', seat_type: '单机', min: 0, max: 0 }])
+  }
+
+  // 演出场次：名称 + 别名 + 日期（客户说跨年 / 12-31 / 一月一号都能命中同一场）
+  const sessionNames = useMemo(
+    () => (form.show_sessions || []).map(s => s.name).filter(Boolean),
+    [form.show_sessions],
+  )
+  const updateSession = (i: number, key: keyof ShowSession, value: string | string[]) => {
+    const next = [...(form.show_sessions || [])]
+    next[i] = { ...next[i], [key]: value } as ShowSession
+    update('show_sessions', next)
+  }
+  const updateSessionList = (i: number, key: 'aliases' | 'dates', text: string) => {
+    updateSession(i, key, text.split(/[,，、\s]+/).map(s => s.trim()).filter(Boolean))
+  }
+  const addSession = () => {
+    update('show_sessions', [...(form.show_sessions || []), { name: '', aliases: [], dates: [] }])
+  }
+  const removeSession = (i: number) => {
+    update('show_sessions', (form.show_sessions || []).filter((_, idx) => idx !== i))
   }
   const updatePriceRow = (i: number, key: keyof PriceRow, value: any) => {
     update('price_table', form.price_table.map((r, idx) => idx === i ? { ...r, [key]: value } : r))
@@ -424,7 +459,7 @@ export function ItemProfiles() {
         face = faceToken && faceToken !== '-' && faceToken !== '无' ? faceToken : ''
       }
       if (!area || !lo || !hi) continue
-      rows.push({ area, face, round: bulkRound, seat_type: bulkSeat, min: lo, max: hi })
+      rows.push({ session: bulkSession.trim(), area, face, round: bulkRound, seat_type: bulkSeat, min: lo, max: hi })
     }
     if (!rows.length) {
       addToast({ type: 'error', message: '没解析出有效行。格式：区域 票面 下限 上限，如「内场 980/1280 200 300」' })
@@ -746,12 +781,41 @@ export function ItemProfiles() {
             {/* 代拍专属 */}
             {isDaipai ? (
               <>
+                <Card title="演出场次（跨年场 / 普通场…）" icon={<Ticket className="w-4 h-4 text-purple-500" />}
+                  extra={<span className="text-[11px] text-slate-400">不同场次价格不同；不填=单一场次（老用法）</span>}>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    每个场次可填<b>名称</b>+<b>别名</b>+<b>日期</b>：客户说「跨年」「12-31」「一月一号」都能命中同一场。
+                    只有一场可不填，价目表留空场次即可；填了两场以上，客户没说哪场时 AI 会反问，不会乱报价。
+                  </p>
+                  <div className="grid grid-cols-[1fr_1.3fr_1.3fr_32px] gap-2 text-[11px] font-medium text-slate-500 dark:text-slate-400 px-1">
+                    <span>场次名称</span><span>别名（逗号分隔）</span><span>日期（逗号分隔）</span><span />
+                  </div>
+                  {(form.show_sessions || []).map((s, i) => (
+                    <div key={i} className="grid grid-cols-[1fr_1.3fr_1.3fr_32px] gap-2 items-center">
+                      <input className="input-ios w-full text-xs" value={s.name}
+                        onChange={e => updateSession(i, 'name', e.target.value)} placeholder="跨年场" />
+                      <input className="input-ios w-full text-xs" value={(s.aliases || []).join(', ')}
+                        onChange={e => updateSessionList(i, 'aliases', e.target.value)} placeholder="跨年, 元旦, 年底那场" />
+                      <input className="input-ios w-full text-xs" value={(s.dates || []).join(', ')}
+                        onChange={e => updateSessionList(i, 'dates', e.target.value)} placeholder="12-31, 1-1, 一月一号" />
+                      <button type="button" className="btn-ios-ghost btn-sm !px-1.5" onClick={() => removeSession(i)} title="删除"><X className="w-3.5 h-3.5" /></button>
+                    </div>
+                  ))}
+                  {!sessionNames.length && (
+                    <p className="text-[11px] text-slate-400">还没有场次。不填也能跑（按单一价目表）；要分跨年/平时价就「加一场」。</p>
+                  )}
+                  <button type="button" className="btn-ios-secondary btn-sm self-start" onClick={addSession}><Plus className="w-3.5 h-3.5" /> 加一场</button>
+                  <datalist id="item-profile-session-options">
+                    {sessionNames.map(n => <option key={n} value={n} />)}
+                  </datalist>
+                </Card>
+
                 <Card title="代拍价目表" icon={<Sparkles className="w-4 h-4 text-amber-500" />}
                   extra={<span className="text-[11px] text-amber-600 dark:text-amber-400">帮抢服务费，不含票面本金</span>}>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    按<b>区域</b>定价（内场 / 看台为主，少数特殊演出内场反而更便宜），票面留空即可。
+                    按<b>场次</b>+<b>区域</b>定价（内场 / 看台为主，少数特殊演出内场反而更便宜），票面留空即可。
                     一个区域里几个票面同一个价，就把票面写一起（空格隔开，如「980 1280」），不用拆行。
-                    只有个别演出是按票面分档定价的，那就填票面、区域留空——几种都能填。
+                    分场次时每行选对应场次；比如跨年场看台 400、内场 600，普通场看台 150、内场 200，各占一行。
                   </p>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
                     AI 先报上限，客户不接受可让到下限，但不低于下限、不把区间甩给客户。
@@ -764,7 +828,12 @@ export function ItemProfiles() {
                     </button>
                     {bulkPriceOpen && (
                       <>
-                        <div className="grid grid-cols-2 gap-2">
+                        <div className="grid grid-cols-3 gap-2">
+                          <div>
+                            <label className="text-[10px] text-slate-400">本批场次</label>
+                            <input className="input-ios w-full text-xs" list="item-profile-session-options" value={bulkSession}
+                              onChange={e => setBulkSession(e.target.value)} placeholder="留空=默认场" />
+                          </div>
                           <div>
                             <label className="text-[10px] text-slate-400">批次</label>
                             <select className="input-ios w-full text-xs" value={bulkRound} onChange={e => setBulkRound(e.target.value)}>
@@ -783,16 +852,18 @@ export function ItemProfiles() {
                           placeholder={'每行：区域 票面 下限 上限（一行一档价，不拆行）\n内场 980 1280 200 300\n看台 680 100 150\n内场 - 400 500   ← 票面留空表示按区域定价'} />
                         <div className="flex items-center gap-2">
                           <button type="button" className="btn-ios-primary btn-sm" onClick={addBulkPrices}>解析并添加</button>
-                          <span className="text-[10px] text-slate-400">一行就是一档价；同一区域多个票面一个价就写一起（如「内场 980 1280 200 300」），不拆行；支持 Excel 粘贴</span>
+                          <span className="text-[10px] text-slate-400">批次/座位/场次是整批共用；不同场次分两次粘贴（先选上面「本批场次」）；一行就是一档价</span>
                         </div>
                       </>
                     )}
                   </div>
-                  <div className="grid grid-cols-[0.9fr_0.9fr_0.8fr_0.8fr_0.6fr_0.6fr_32px] gap-2 text-[11px] font-medium text-slate-500 dark:text-slate-400 px-1">
-                    <span>区域</span><span>票面</span><span>批次</span><span>座位</span><span>下限</span><span>上限</span><span />
+                  <div className="grid grid-cols-[0.8fr_0.8fr_0.7fr_0.7fr_0.6fr_0.6fr_0.6fr_32px] gap-2 text-[11px] font-medium text-slate-500 dark:text-slate-400 px-1">
+                    <span>场次</span><span>区域</span><span>票面</span><span>批次</span><span>座位</span><span>下限</span><span>上限</span><span />
                   </div>
                   {form.price_table.map((row, i) => (
-                    <div key={i} className="grid grid-cols-[0.9fr_0.9fr_0.8fr_0.8fr_0.6fr_0.6fr_32px] gap-2 items-center">
+                    <div key={i} className="grid grid-cols-[0.8fr_0.8fr_0.7fr_0.7fr_0.6fr_0.6fr_0.6fr_32px] gap-2 items-center">
+                      <input className="input-ios w-full text-xs" list="item-profile-session-options" value={row.session || ''}
+                        onChange={e => updatePriceRow(i, 'session', e.target.value)} placeholder="默认" title="留空=默认场；多场次时填上面配的场次名" />
                       <input className="input-ios w-full text-xs" list="item-profile-area-options" value={row.area}
                         onChange={e => updatePriceRow(i, 'area', e.target.value)} placeholder="内场" />
                       <input className="input-ios w-full text-xs" value={row.face} onChange={e => updatePriceRow(i, 'face', e.target.value)}

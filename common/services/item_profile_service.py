@@ -91,6 +91,117 @@ def normalize_face_values(value: Any) -> List[Dict[str, str]]:
     return out
 
 
+def normalize_sessions(value: Any) -> List[Dict[str, Any]]:
+    """演出场次资料库：[{name, aliases, dates}]。
+
+    与开票批次 round 正交：场次=跨年场/普通场，批次=一开/二开/三开。
+    aliases（别名）和 dates（日期）只用来把客户口语翻译成场次名，不参与定价。
+    老档案没有该字段时返回 []，行为与改造前完全一致。
+    """
+    raw = value if isinstance(value, list) else []
+    out: List[Dict[str, Any]] = []
+    seen = set()
+    for row in raw:
+        if isinstance(row, dict):
+            name = str(row.get("name") or row.get("session") or "").strip()
+            aliases = [str(x).strip() for x in (row.get("aliases") or []) if str(x or "").strip()]
+            dates = [str(x).strip() for x in (row.get("dates") or []) if str(x or "").strip()]
+        else:
+            name = str(row or "").strip()
+            aliases, dates = [], []
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        out.append({"name": name, "aliases": aliases, "dates": dates})
+    return out
+
+
+_CN_DIGITS = {
+    "零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
+    "五": 5, "六": 6, "七": 7, "八": 8, "九": 9,
+}
+_DATE_RE = re.compile(
+    r"(\d{1,2}|[一二两三四五六七八九十]{1,3})\s*[月\-/\.]\s*"
+    r"(\d{1,2}|[一二两三四五六七八九十]{1,3})\s*[日号]?"
+)
+
+
+def _cn_to_int(token: str) -> Optional[int]:
+    """把「十二」「三十一」「12」都转成 int，失败返回 None。"""
+    t = str(token or "").strip()
+    if not t:
+        return None
+    if t.isdigit():
+        return int(t)
+    if "十" in t:
+        a, _, b = t.partition("十")
+        tens = _CN_DIGITS.get(a, 1) if a else 1
+        ones = _CN_DIGITS.get(b, 0) if b else 0
+        return tens * 10 + ones
+    if len(t) == 1:
+        return _CN_DIGITS.get(t)
+    return None
+
+
+def date_keys(text: Any) -> set:
+    """从文本里抽出所有 (月, 日) 组合，兼容 12-31 / 12月31号 / 一月一号 / 12.31。
+
+    只用于把客户口语里的日期翻译成场次名，不参与定价；没有配场次日期的档案
+    完全不走这条路，老行为不变。
+    """
+    s = str(text or "")
+    # 剥掉完整年份前缀（2027-01-02 / 2027年1月2号），否则「27-01」会被误当年月
+    s = re.sub(r"(?<!\d)\d{4}\s*[年\-/\.]\s*", "", s)
+    keys = set()
+    for m in _DATE_RE.finditer(s):
+        mo, da = _cn_to_int(m.group(1)), _cn_to_int(m.group(2))
+        if mo is not None and da is not None and 1 <= mo <= 12 and 1 <= da <= 31:
+            keys.add((mo, da))
+    return keys
+
+
+def session_token_map(sessions: Any) -> Dict[str, str]:
+    """把场次名/别名 → 标准场次名；日期单独走 date_keys，不做字符串匹配。"""
+    mapping: Dict[str, str] = {}
+    for s in normalize_sessions(sessions):
+        name = s["name"]
+        for token in [name] + s["aliases"]:
+            t = str(token or "").strip()
+            if t:
+                mapping[t] = name
+    return mapping
+
+
+def session_date_map(sessions: Any) -> Dict[tuple[int, int], str]:
+    """把场次配置的日期（12-31 / 1月1号…）→ 标准场次名。"""
+    mapping: Dict[tuple[int, int], str] = {}
+    for s in normalize_sessions(sessions):
+        for d in s["dates"]:
+            for key in date_keys(d):
+                mapping[key] = s["name"]
+    return mapping
+
+
+def parse_session(question: str, sessions: Any) -> str:
+    """识别客户问的是哪个演出场次。命中优先级：场次名/别名 > 日期。
+
+    都没命中返回空串——调用方据此决定是反问还是按单一场次兜底。
+    """
+    tokens = session_token_map(sessions)
+    if tokens:
+        q = str(question or "")
+        # 长词优先：「跨年演唱会」先于「跨年」，避免短别名抢占
+        for token in sorted(tokens, key=len, reverse=True):
+            if token and token in q:
+                return tokens[token]
+    dmap = session_date_map(sessions)
+    if dmap:
+        for key in sorted(date_keys(question)):
+            if key in dmap:
+                return dmap[key]
+    return ""
+
+
 def face_area_map(face_values: Any) -> Dict[int, str]:
     """票面数字 → 区域。价目表和客户问题靠它把「980」和「看台」对上。"""
     mapping: Dict[int, str] = {}
@@ -139,6 +250,7 @@ def profile_to_dict(p: Optional[ItemProfile]) -> Optional[Dict[str, Any]]:
         "artist": p.artist or "",
         "venue": p.venue or "",
         "show_dates": p.show_dates or [],
+        "show_sessions": normalize_sessions(getattr(p, "show_sessions", None)),
         "face_values": normalize_face_values(p.face_values),
         "seat_notes": p.seat_notes or "",
         "area_notes": p.area_notes or "",
@@ -164,6 +276,9 @@ def render_item_knowledge(p: Optional[ItemProfile]) -> str:
         lines.append(f"场馆：{d['venue']}")
     if d["show_dates"]:
         lines.append("演出日期：" + "、".join(str(x) for x in d["show_dates"]))
+    if d["show_sessions"]:
+        names = "、".join(s["name"] for s in d["show_sessions"])
+        lines.append(f"演出场次（不同场次价格不同）：{names}")
     if d["face_values"]:
         vals = []
         for f in d["face_values"]:
@@ -195,6 +310,10 @@ def render_item_knowledge(p: Optional[ItemProfile]) -> str:
         lines.append("4. 不承诺百分百抢到，也不承诺成功率；客户问「有没有票」回「可接单」。")
         lines.append("5. 不问客户要身份证，也不要提身份证这三个字。")
         lines.append("6. 客户只说了票面数字（如「980」）没说区域时，用上面的票面资料库判断它属于内场还是看台，再报对应价。")
+        if d["show_sessions"]:
+            names = "、".join(s["name"] for s in d["show_sessions"])
+            lines.append(f"7. 这个商品分场次（{names}），不同场次价格不同：客户说清是哪场就报哪场的价格；"
+                         "客户没说场次时先反问「您问的是哪一场」，没确认之前不许自己挑一场报价。")
     return "\n".join(lines)
 
 
@@ -279,10 +398,48 @@ def _row_score(
     return score
 
 
+def _session_buckets(table: List[Dict[str, Any]], sessions: List[Dict[str, Any]]) -> dict:
+    """按场次把价目表分组。老行没有 session 字段 → 归到空串桶。
+
+    兼容：档案只配了一个场次、但价目表行都没打场次标签时，把整表归到那一场，
+    避免老数据升级后突然全问不出来。多个场次存在时空串桶保留，触发反问。
+    """
+    buckets: Dict[str, List[Dict[str, Any]]] = {}
+    for r in table:
+        s = str(r.get("session") or "").strip()
+        buckets.setdefault(s, []).append(r)
+    tagged = [k for k in buckets if k]
+    if not tagged and len(sessions) == 1:
+        only = sessions[0]["name"]
+        buckets[only] = buckets.pop("")
+    return buckets
+
+
+def _clarify_session_ticket(names: List[str]) -> Dict[str, Any]:
+    """客户没说场次、档案又有多个场次时：只反问、不报价。
+
+    价格闸门会把没有确定报价回合里的价格数字打回，所以这里 reply 里
+    绝不写任何价格数字，只列场次名让客户选。
+    """
+    name_text = "、".join(n for n in names if n) or "普通场、跨年场"
+    reply = f"您问的是哪一场呀？这边有{name_text}，不同场次价格不一样，您说哪场我给您报个准价。"
+    return {
+        "reply": reply,
+        "answer": reply,
+        "level": "clarify",
+        "quote": {},
+        "_daipai": True,
+        "_daipai_clarify": True,
+        "_from": "item_profile_daipai_clarify",
+    }
+
+
 def build_daipai_ticket(p: Optional[ItemProfile], question: str) -> Optional[Dict[str, Any]]:
     """从代拍价目表匹配客户问题，生成一张「虚拟票务报价」。
 
     返回 None 表示价目表里没有对应项——此时不查群、不编价，让 AI 反问清楚。
+    分场次时：客户点名场次（名称/别名/日期）只在该场次内匹配；点名的场次没价
+    → 返回 None；客户没说场次但有多场 → 返回 level=clarify 反问，绝不猜价。
     """
     if not is_daipai(p):
         return None
@@ -290,6 +447,19 @@ def build_daipai_ticket(p: Optional[ItemProfile], question: str) -> Optional[Dic
     table = [r for r in (d["price_table"] or []) if isinstance(r, dict)]
     if not table:
         return None
+    sessions = d["show_sessions"]
+    buckets = _session_buckets(table, sessions)
+    asked = parse_session(question, sessions) if sessions else ""
+
+    if asked:
+        # 客户点名了场次：只在该场次内选价，绝不回落到别的场次（差一节就是几百块）
+        table = buckets.get(asked, [])
+        if not table:
+            return None
+    elif len(buckets) > 1:
+        # 多场次且客户没说清 → 反问，不猜、不报任何价格
+        return _clarify_session_ticket([k for k in buckets if k])
+
     famap = face_area_map(d["face_values"])
     area, rnd, seat, raw_faces = _parse_question(question)
 
@@ -317,7 +487,9 @@ def build_daipai_ticket(p: Optional[ItemProfile], question: str) -> Optional[Dic
     if len(best) > 1:
         parts = []
         for r in best:
-            label = "".join(str(r.get(k) or "") for k in ("area", "face", "round", "seat_type"))
+            session = str(r.get("session") or "").strip()
+            core = "".join(str(r.get(k) or "") for k in ("area", "face", "round", "seat_type"))
+            label = f"{session}{core}" if session else core
             parts.append(f"{label}帮抢 {int(r.get('max') or 0)}")
         reply = "、".join(parts)
         allowed = set()
@@ -339,7 +511,9 @@ def build_daipai_ticket(p: Optional[ItemProfile], question: str) -> Optional[Dic
     mx = int(r.get("max") or mn)
     if mn > mx:
         mn, mx = mx, mn
-    label = "".join(str(r.get(k) or "") for k in ("area", "face", "round", "seat_type"))
+    session = str(r.get("session") or "").strip()
+    core = "".join(str(r.get(k) or "") for k in ("area", "face", "round", "seat_type"))
+    label = f"{session}{core}" if session else core
     reply = f"{label}帮抢 {mx}" if label else f"帮抢 {mx}"
     face_nums = [int(x) for x in re.findall(r"\d+", str(r.get("face") or ""))]
     return {
@@ -349,6 +523,7 @@ def build_daipai_ticket(p: Optional[ItemProfile], question: str) -> Optional[Dic
         "quote": {"unit": mx, "total": mx, "min": mn, "max": mx},
         "faceValue": face_nums[0] if face_nums else 0,
         "where": str(r.get("area") or ""),
+        "session": session,
         "_daipai": True,
         "_daipai_min": mn,
         "_daipai_max": mx,
