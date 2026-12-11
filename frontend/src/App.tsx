@@ -88,6 +88,7 @@ const PolicyKb = React.lazy(() => import('@/pages/policyKb/PolicyKb').then(m => 
 const FunnelBoard = React.lazy(() => import('@/pages/funnel/FunnelBoard').then(m => ({ default: m.FunnelBoard })))
 const AIPlaybook = React.lazy(() => import('@/pages/aiPlaybook/AIPlaybook').then(m => ({ default: m.AIPlaybook })))
 const AIGlobal = React.lazy(() => import('@/pages/aiGlobal/AIGlobal').then(m => ({ default: m.AIGlobal })))
+const AIConfigHome = React.lazy(() => import('@/pages/aiConfigHome/AIConfigHome').then(m => ({ default: m.AIConfigHome })))
 const ServiceConfig = React.lazy(() => import('@/pages/serviceConfig/ServiceConfig').then(m => ({ default: m.ServiceConfig })))
 const ItemProfiles = React.lazy(() => import('@/pages/itemProfiles/ItemProfiles').then(m => ({ default: m.ItemProfiles })))
 const RiskLogs = React.lazy(() => import('@/pages/admin/RiskLogs').then(m => ({ default: m.RiskLogs })))
@@ -375,6 +376,7 @@ function App() {
             <Route path="policy-kb" element={<PolicyKb />} />
             <Route path="ai-playbook" element={<AIPlaybook />} />
             <Route path="ai-global" element={<AIGlobal />} />
+            <Route path="ai-config-home" element={<AIConfigHome />} />
             <Route path="account-login-logs" element={<Navigate to="/admin/account-login-logs" replace />} />
             <Route path="risk-logs" element={<RiskLogs />} />
             <Route path="message-filters" element={<MessageFilters />} />

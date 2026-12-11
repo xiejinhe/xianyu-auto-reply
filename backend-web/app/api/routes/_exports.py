@@ -30,6 +30,7 @@ from . import (
     seat_rules,
     ai_playbook,
     ai_global,
+    ai_config_transfer,
     pending_confirm,
     blacklist,
     captcha,
@@ -239,6 +240,7 @@ api_router.include_router(owned_tickets.router, tags=["自有票库存"])  # 已
 api_router.include_router(quote_templates.router, tags=["话术模板"])  # 已定义prefix="/quote-templates"
 api_router.include_router(ai_playbook.router, tags=["AI规则书"])  # 已定义prefix="/ai-playbook"
 api_router.include_router(ai_global.router, tags=["AI总控"])  # 已定义prefix="/ai-global"
+api_router.include_router(ai_config_transfer.router, tags=["AI配置导出导入"])  # 已定义prefix="/ai-config-transfer"
 api_router.include_router(pending_confirm.router, tags=["发前人工确认"])  # 已定义prefix="/pending-confirm"
 
 # 报价事件审计（/api/v1/quote-events）

@@ -99,6 +99,7 @@ const routeTitles: Record<string, string> = {
   '/service-config/policy': '客服配置 · 政策知识库',
   '/service-config/account': '客服配置 · 账号微调',
   // 老路径保留，收藏夹/文档里的链接照样能开
+  '/ai-config-home': 'AI 配置首页',
   '/ai-global': 'AI 总控',
   '/ai-playbook': 'AI 规则书',
   '/seat-rules': '位置与话术规则',

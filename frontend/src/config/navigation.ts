@@ -146,6 +146,7 @@ export const mainNavItems: NavEntry[] = [
     icon: MessageSquareQuote,
     label: '客服配置',
     children: [
+      { key: 'ai-config-home', icon: Bot, label: 'AI 配置首页', path: '/ai-config-home' },
       { key: 'service-config-voice', icon: Key, label: '① 说话的底子', path: '/service-config/voice' },
       { key: 'service-config-script', icon: MessageSquareQuote, label: '② 报价话术', path: '/service-config/script' },
       { key: 'service-config-policy', icon: BookMarked, label: '③ 政策知识库', path: '/service-config/policy' },
