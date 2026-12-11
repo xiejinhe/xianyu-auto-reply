@@ -1,0 +1,430 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI 客服配置 · 重设计交互原型 v2</title>
+<style>
+  :root{
+    --ink:#1c2430; --ink2:#4a5768; --ink3:#8b97a8; --line:#e3e8ef;
+    --bg:#f6f8fb; --card:#ffffff;
+    --blue:#2f6fed; --blue-bg:#eef4ff;
+    --green:#12996b; --green-bg:#e9f8f1;
+    --amber:#b9770a; --amber-bg:#fff6e5;
+    --red:#c8372d; --red-bg:#fdeeec;
+    --violet:#7a4fe0; --violet-bg:#f3eefe;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans SC",sans-serif;
+    font-size:15px;line-height:1.7}
+  header{position:sticky;top:0;z-index:30;background:rgba(255,255,255,.95);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
+  .hd{max-width:1240px;margin:0 auto;padding:12px 24px;display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+  .hd h1{font-size:17px;margin:0;font-weight:700}
+  .hd .tag{font-size:11px;color:var(--ink3);border:1px solid var(--line);border-radius:999px;padding:1px 9px}
+  .tabs{display:flex;gap:4px;margin-left:auto;flex-wrap:wrap}
+  .tabs button{font-size:13px;padding:6px 13px;border:1px solid transparent;border-radius:9px;background:transparent;color:var(--ink2);cursor:pointer}
+  .tabs button.on{background:var(--blue-bg);color:var(--blue);border-color:#cfe0ff;font-weight:600}
+  main{max-width:1240px;margin:0 auto;padding:26px 24px 90px}
+  .page{display:none}
+  .page.on{display:block}
+  h2{font-size:19px;margin:0 0 6px;font-weight:700}
+  h3{font-size:15px;margin:0 0 4px;font-weight:700}
+  .lead{color:var(--ink2);font-size:14px;margin:0 0 18px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px 20px}
+  .sec{margin-bottom:18px}
+  .sec-hd{display:flex;align-items:flex-start;gap:11px;margin-bottom:10px}
+  .num{width:26px;height:26px;flex:0 0 26px;border-radius:8px;background:var(--ink);color:#fff;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center}
+  .when{font-size:12px;color:var(--amber);background:var(--amber-bg);border:1px solid #f3ddb0;border-radius:7px;padding:4px 9px;margin-left:auto;white-space:nowrap}
+  .when.ok{color:var(--green);background:var(--green-bg);border-color:#bfe6d4}
+  .hint{font-size:12px;color:var(--ink3);margin:2px 0 10px}
+  .hint b{color:var(--ink2)}
+  .grid{display:grid;gap:14px}
+  .g2{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .g3{grid-template-columns:repeat(3,minmax(0,1fr))}
+  @media(max-width:960px){.g2,.g3{grid-template-columns:1fr}}
+
+  /* 模式卡 */
+  .modes{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin-bottom:18px}
+  @media(max-width:1100px){.modes{grid-template-columns:repeat(3,minmax(0,1fr))}}
+  @media(max-width:720px){.modes{grid-template-columns:1fr}}
+  .mode{position:relative;border:1.5px solid var(--line);border-radius:13px;background:#fff;padding:13px 12px;cursor:pointer;transition:.15s;min-height:118px}
+  .mode:hover{border-color:#b9cdf5}
+  .mode.on{border-color:var(--blue);background:var(--blue-bg);box-shadow:0 3px 12px rgba(47,111,237,.12)}
+  .mode .mt{font-size:14px;font-weight:700;display:flex;align-items:center;gap:6px}
+  .mode .mt i{width:9px;height:9px;border-radius:50%;background:var(--ink3);display:inline-block;flex:0 0 9px}
+  .mode.on .mt i{background:var(--blue)}
+  .mode .md{font-size:12px;color:var(--ink2);margin-top:6px;line-height:1.6}
+  .mode .mf{font-size:11px;color:var(--ink3);margin-top:7px;border-top:1px dashed var(--line);padding-top:6px}
+  .mode .rec{position:absolute;top:-9px;right:8px;font-size:10px;background:var(--green);color:#fff;border-radius:999px;padding:1px 8px}
+
+  /* 通用控件（示意，不可编辑） */
+  .field{border:1px solid var(--line);border-radius:9px;padding:8px 11px;background:#fcfdff;font-size:13px;color:var(--ink2)}
+  .field.ph{color:var(--ink3)}
+  .lbl{font-size:12px;color:var(--ink2);font-weight:600;display:block;margin-bottom:4px}
+  .pill{display:inline-block;font-size:11px;padding:1px 8px;border-radius:999px;margin-right:5px}
+  .p-green{background:#d6f0e4;color:#0f7a55}.p-blue{background:#dbe8ff;color:#1f56c4}
+  .p-amber{background:#fbe9c4;color:#8a5a05}.p-red{background:#f9d9d5;color:#a32e24}
+  .p-gray{background:#eef1f5;color:#647084}.p-violet{background:#e9e0ff;color:#6740bd}
+  .src{display:flex;gap:10px;align-items:flex-start;border:1px solid var(--line);border-radius:11px;padding:11px 13px;background:#fcfdff}
+  .src .ic{width:30px;height:30px;flex:0 0 30px;border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;color:#fff}
+  .src b{font-size:13px}
+  .src p{font-size:12px;color:var(--ink3);margin:2px 0 0}
+  .src .go{margin-left:auto;font-size:12px;color:var(--blue);white-space:nowrap}
+
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{font-size:12px;color:var(--ink3);font-weight:600;background:#fafbfd}
+  tr:last-child td{border-bottom:none}
+  code{font-family:ui-monospace,Menlo,Consolas,monospace;background:#f2f5f9;border-radius:4px;padding:1px 5px;font-size:12px;color:#b23c2e}
+
+  .chat{border:1px solid var(--line);border-radius:11px;background:#fafbfd;padding:12px;max-height:250px;overflow:auto}
+  .bubble{max-width:80%;border-radius:10px;padding:7px 11px;font-size:13px;margin-bottom:8px;line-height:1.6}
+  .bubble.q{background:var(--blue);color:#fff;margin-left:auto}
+  .bubble.a{background:#fff;border:1px solid var(--line);color:var(--ink)}
+  .meta{font-size:11px;color:var(--ink3);margin:-4px 0 10px}
+  .meta .pass{color:var(--green)}.meta .block{color:var(--amber)}
+
+  details{border:1px solid var(--line);border-radius:11px;background:#fff;padding:10px 14px;margin-top:10px}
+  summary{cursor:pointer;font-size:13px;font-weight:600;color:var(--ink2)}
+  details .body{padding-top:10px;font-size:13px;color:var(--ink2)}
+
+  .bar{position:sticky;bottom:0;z-index:20;background:rgba(255,255,255,.96);backdrop-filter:blur(6px);border-top:1px solid var(--line);margin-top:22px;padding:11px 0}
+  .bar .in{max-width:1240px;margin:0 auto;padding:0 24px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+  .btn{border:1px solid var(--line);background:#fff;border-radius:9px;padding:7px 15px;font-size:13px;cursor:pointer;color:var(--ink2)}
+  .btn.pri{background:var(--blue);color:#fff;border-color:var(--blue);font-weight:600}
+  .notice{font-size:12px;color:var(--ink3)}
+  .banner{border-radius:13px;padding:15px 18px;margin-bottom:20px;font-size:14px;line-height:1.75}
+  .banner.pro{background:var(--blue-bg);border:1px solid #cfe0ff;color:#22488f}
+  .banner.pro b{color:#1b3f80}
+  .cmp td:first-child{color:var(--ink2);width:26%}
+  .cmp .old{color:#a32e24}.cmp .new{color:#0f7a55}
+  .faq{border-bottom:1px solid var(--line);padding:10px 0}
+  .faq:last-child{border:none}
+  .faq .q{font-weight:600;font-size:14px}
+  .faq .a{font-size:13px;color:var(--ink2);margin-top:3px}
+  .kicker{font-size:11px;color:var(--ink3);letter-spacing:.5px;text-transform:uppercase;margin-bottom:4px}
+</style>
+</head>
+<body>
+<header>
+  <div class="hd">
+    <h1>AI 客服配置 · 重设计原型</h1>
+    <span class="tag">v2 · 来自真实页面盘点 · 待老板确认</span>
+    <div class="tabs">
+      <button class="on" onclick="tab('p1',this)">① 新配置页</button>
+      <button onclick="tab('p2',this)">② 旧配置去哪了</button>
+      <button onclick="tab('p3',this)">③ 使用说明书</button>
+    </div>
+  </div>
+</header>
+
+<main>
+<!-- ======================= 页面 1：新配置页 ======================= -->
+<div class="page on" id="p1">
+  <div class="banner pro">
+    <b>这是给「某一个账号」配的。每个账号可以不一样：A 号接 AI、B 号不接，也可以一键批量设成全接。</b><br>
+    先选这个账号「客户来了怎么办」，下面只显示跟这一档有关的东西。全局共用的（总知识、红线词）所有账号一起生效；只对这个账号有效的，标了「本账号」。
+  </div>
+
+  <div class="sec card" style="border-color:#cfe0ff;background:var(--blue-bg)">
+    <div class="sec-hd"><span class="num" style="background:var(--blue)">!</span><div>
+      <h3>先回答"东西会不会少"：不会，一张图对账</h3>
+      <div class="hint">你的系统里有<b>两套自动回复</b>。这套新版只重排「AI 客服」那一套；<b>不接 AI 的关键词/默认回复是独立菜单，原封不动</b>。</div>
+    </div></div>
+    <table><thead><tr><th style="width:30%">你现在能在页面上做的事</th><th>现在在哪</th><th>新版在哪 / 有没有丢</th></tr></thead><tbody>
+      <tr><td>关键词自动回复（增删改、Excel 导入导出、图片关键词）</td><td>独立菜单「自动回复」</td><td class="new">不在这页，菜单原样保留 —— 没丢</td></tr>
+      <tr><td>默认回复（没命中关键词时回那句）</td><td>账号页 → 默认回复弹窗</td><td class="new">账号页原样保留 —— 没丢</td></tr>
+      <tr><td>消息过滤 / 黑名单 / 延迟防风控</td><td>各自独立菜单</td><td class="new">原样保留 —— 没丢</td></tr>
+      <tr><td>商品档案（含代拍场次、价目表、规则答案）</td><td>独立菜单「商品档案」</td><td class="new">第 1 步的入口，原样保留 —— 没丢</td></tr>
+      <tr><td>补充说明（Word / 自由文本）</td><td>AI 总控</td><td class="new">就是「知识」<b>第 1 层：票务总知识</b>（所有票共用），按钮和框在那一块 —— 没丢，名字改得更清楚了</td></tr>
+      <tr><td>票务知识（票面档位/内场看台/场次/场馆/座位说明）</td><td>商品档案 · 每个商品一张卡</td><td class="new">就是「知识」<b>第 2 层：每张票的细致说明</b> —— 没丢，两层合在一块讲清楚了</td></tr>
+      <tr><td>固定问答（自己加行）</td><td>AI 总控</td><td class="new">并进第 4 步，可加行 —— 没丢</td></tr>
+      <tr><td>政策知识库（+ 新增条款）</td><td>客服配置 → 政策知识库</td><td class="new">并进第 4 步，新增按钮画在下面 —— 没丢</td></tr>
+      <tr><td>红线词 / 大额确认 / 技术参数</td><td>AI 总控</td><td class="new">第 3 步 +「高级」折叠 —— 没丢</td></tr>
+    </tbody></table>
+    <p class="hint" style="margin:10px 0 0"><b>说明：</b>这个页面原型是静态示意图，按钮是画出来给你看的，点了不会真存数据。画出来的每一个按钮都对应真实功能。</p>
+  </div>
+
+  <h2>AI 客服配置 · <span style="color:var(--blue)">保证有票（2207900297890）</span></h2>
+  <p class="lead">左边换账号，每个账号单独配。<b>批量设置</b>可以一次把多个账号设成同一档。</p>
+
+  <!-- 第 0 步：模式 -->
+  <div class="sec">
+    <div class="sec-hd"><span class="num">0</span><div><h3>这个账号，客户来了怎么办</h3><div class="hint">账号页那条「客服工作方式」就是这里这一档，<b>不再有两处要改</b>。</div></div><span class="when">本账号</span></div>
+    <div class="modes" id="modes"></div>
+  </div>
+
+  <!-- 第 1.5 步：两层知识 -->
+  <div class="sec card">
+    <div class="sec-hd"><span class="num" style="font-size:13px">知识</span><div><h3>教 AI 懂票务（分两层，像"数学课本"和"每张卷子"）</h3><div class="hint">这是你要的知识库。<b>一层所有票共用</b>（就像"数学是什么"），<b>一层每张票各自细致</b>（就像"公式和算术"）。两层都会被喂给 AI。</div></div><span class="when ok">所有档位都要填</span></div>
+
+    <div class="src" style="border-left:3px solid var(--violet);padding-left:11px;margin-bottom:12px">
+      <div class="ic" style="background:var(--violet)">总</div>
+      <div style="flex:1"><b>第 1 层 · 票务总知识（一份，所有票都遵守）</b>
+        <p>就像告诉 AI"这是数学、数学是什么"：票务的通用常识、术语、所有票都要守的说明。写在一个文本框里，<b>所有商品共用，优先级最高</b>，AI 回答任何票都先读它。</p>
+        <div class="field ph" style="margin-top:6px">例：内场/看台是什么意思；票面数字是面值不是售价；同行票位置随机只报区域；客户问哪天就报哪天，对不上就说没有……</div>
+        <div style="margin-top:6px"><button class="btn" style="font-size:12px">📄 上传 Word 总说明文档（.docx）</button> <span class="hint" style="display:inline;margin-left:6px">也可直接在框里写。存一次，全账号生效。</span></div>
+      </div>
+    </div>
+
+    <div class="src" style="border-left:3px solid var(--green);padding-left:11px">
+      <div class="ic" style="background:var(--green)">票</div>
+      <div style="flex:1"><b>第 2 层 · 每张票的细致说明（一个商品一份）</b>
+        <p>就像"数学里的公式、算术"：这张票具体是什么档、哪场、在哪。在「商品档案」里每个商品填一份，AI 聊到这个商品时才读它。</p>
+      </div>
+    </div>
+    <div class="grid g2" style="margin-top:9px">
+      <div class="src"><div class="ic" style="background:var(--violet)">面</div><div><b>票面资料库</b><p>填「980=内场、680=看台」这类。客户说个数字，AI 才知道是哪片区域。</p></div></div>
+      <div class="src"><div class="ic" style="background:var(--green)">场</div><div><b>演出场次</b><p>普通场 / 跨年场，可带别名和日期。客户说"跨年""1月1号"就认到对应场次。</p></div></div>
+    </div>
+    <div style="margin-top:9px" class="grid g3">
+      <div><label class="lbl">艺人 / 场馆 / 演出日期</label><div class="field ph">张杰 · 五棵松 · 12-20</div></div>
+      <div><label class="lbl">座位说明 / 区域说明</label><div class="field ph">内场分区，看台看台号</div></div>
+      <div><label class="lbl">补充（这张票特别的常识）</label><div class="field ph">这场分内场和看台，内场贵</div></div>
+    </div>
+    <p class="hint" style="margin:10px 0 0"><b>两层去哪填：</b>第 1 层 = 本页这个框 / 上传 Word（原来 AI 总控的「补充说明」）；第 2 层 = 菜单「商品档案」→ 打开这个商品。<b>都没丢，只是按"通用 / 每张票"理顺了。</b></p>
+  </div>
+
+  <!-- 第 2 步：AI 关闭时的固定话术 -->
+  <div class="sec card" data-mode="template_only">
+    <div class="sec-hd"><span class="num">2</span><div><h3>固定话术（AI 关）</h3><div class="hint">价格自动填进 <code>{价格}</code> 的位置。<b>你怎么改这句话都改不错价</b>，因为价格不是你填的。</div></div><span class="when">只在这一档显示</span></div>
+    <div class="grid g3">
+      <div><label class="lbl">有票怎么报</label><div class="field ph">有的，{票面} {区域} 到手 {价格}，要几张？ <button class="btn" style="padding:1px 7px;font-size:11px;margin-top:5px">+ 加一句</button></div></div>
+      <div><label class="lbl">没票怎么回</label><div class="field ph">这场这个档暂时没有，我帮你看看别的档。</div></div>
+      <div><label class="lbl">没听清怎么问</label><div class="field ph">你说的是哪一场、哪个票面？我给你查。</div></div>
+    </div>
+    <div style="margin-top:9px"><button class="btn" style="font-size:12px">+ 新增一条话术</button> <span class="hint" style="display:inline">每种情况都能加多句，系统轮换着发，不像机器人复读。</span></div>
+    <p class="hint" style="margin:10px 0 0">另外两个<b>完全不接 AI</b> 的功能不在这页：关键词回复在菜单「自动回复」，默认回复在账号页弹窗——都原样保留。</p>
+  </div>
+
+  <!-- 第 3 步：AI 怎么说话 -->
+  <div class="sec card" data-mode="ai_quote ai_guide ai_full">
+    <div class="sec-hd"><span class="num">2</span><div><h3>它怎么说话</h3><div class="hint">这是 AI 档位里<b>唯一需要你动脑</b>的地方。写人话，别写技术指令。</div></div><span class="when ok">只在 AI 档显示</span></div>
+    <div class="grid g2">
+      <div><label class="lbl">它是谁（一句话）</label><div class="field ph">闲鱼上卖演出票的人，手里有票也在同行调票，说人话、1-2 句。</div></div>
+      <div><label class="lbl">说话风格（点一下就填好）</label><div class="field"><span class="pill p-blue">简洁直接</span><span class="pill p-green">亲和陪聊</span><span class="pill p-violet">强引导下单</span><span class="pill p-gray">极简报价</span></div></div>
+    </div>
+    <div style="margin-top:12px"><label class="lbl">每句最多多少字：<span style="color:var(--blue)">40</span></label><div class="field" style="padding:6px 11px"><span style="color:var(--blue)">●────────────</span> <span style="color:var(--ink3);font-size:11px">越短越像真人</span></div></div>
+    <div style="margin-top:12px;border-top:1px dashed var(--line);padding-top:11px">
+      <p class="hint" style="margin:0">票务的<b>通用知识</b>（什么是内场、票面数字是面值……）写在上面「知识」第 1 层的框里，或在那儿上传 Word 总说明文档。<b>这里只管语气和风格，不放知识。</b></p>
+    </div>
+    <details><summary>行为准则（默认就好，想改再展开）</summary><div class="body">
+      <p>已内置：不报票面数字当售价、不拿别天别的档糊弄、不承诺排位座位号、不说成本票源、不甩价格区间。</p>
+      <p class="hint">这些是硬规则，写在闸门里，<b>改文字也绕不过去</b>。真正要加的是你们家的特殊话术。</p>
+    </div></details>
+  </div>
+
+  <!-- 第 4 步：红线词 -->
+  <div class="sec card" data-mode="ai_quote ai_guide ai_full">
+    <div class="sec-hd"><span class="num">3</span><div><h3>不许说什么</h3><div class="hint">出现其中任意一个词，<b>整句作废</b>，直接改发系统算好的原话。保存后下一轮就生效。</div></div><span class="when ok">只在 AI 档显示</span></div>
+    <div class="field"><span class="pill p-red">成本</span><span class="pill p-red">进价</span><span class="pill p-red">票源</span><span class="pill p-red">微信</span><span class="pill p-red">手机号</span><span class="pill p-red">身份证</span><span class="pill p-red">保证有票</span><span class="pill p-gray">+ 加一个词</span></div>
+    <p class="hint" style="margin:9px 0 0">默认 33 个词已经够用。闲鱼又冒出新敏感词就往里加，不用找技术。</p>
+  </div>
+
+  <!-- 第 5 步：标准答案 -->
+  <div class="sec card">
+    <div class="sec-hd"><span class="num">4</span><div><h3>常见问题的标准答案</h3><div class="hint">客户说到左边的词，就直接照右边回，<b>不调 AI</b> —— 省钱、稳定、不会被模型带偏。原来的「固定问答」和「政策知识库」合并到这里。</div></div><span class="when ok">所有档位都有</span></div>
+    <table><thead><tr><th style="width:28%">客户提到这些词</th><th>就这么回</th></tr></thead><tbody>
+      <tr><td>取票, 怎么取票, 电子票</td><td>电子票，拍下后我帮你确认，具体取票方式我帮你确认下。</td></tr>
+      <tr><td>真假, 靠谱吗, 正规吗</td><td>正规渠道，我帮你确认下。</td></tr>
+      <tr><td>退票, 改期, 能退吗</td><td>票务产品一般不支持退改，具体以出票规则为准，我帮你确认下。</td></tr>
+      <tr><td>微信, 加我, 私下</td><td>就在闲鱼拍，平台交易有保障，别的地方我不走。</td></tr>
+    </tbody></table>
+    <div style="margin-top:11px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <button class="btn" style="font-size:12px">+ 新增一条</button>
+      <button class="btn" style="font-size:12px">删掉这条</button>
+      <span class="hint" style="margin:0">每一行都能改、能删、能开关；新增后点底部「保存配置」生效。</span>
+    </div>
+    <p class="hint" style="margin:10px 0 0"><b>说明：</b>原来的「固定问答」和「政策知识库」都并到这里，数据不删，只是合成一张表。这里只放"不涉及价格"的答案；涉及价格的一律走系统查库。</p>
+  </div>
+
+  <!-- 第 6 步：账号例外 -->
+  <div class="sec">
+    <div class="sec-hd"><span class="num">5</span><div><h3>某个号要特别一点？</h3><div class="hint">默认所有账号都一样。<b>只有真的有个号要不一样</b>，才展开这里单独改。</div></div><span class="when ok">默认不用管</span></div>
+    <details><summary>展开：账号微调（一般不用点）</summary><div class="body">
+      <p>选账号 → 只改和总控不同的那几条 → 保存。想让它完全跟随总控，点"恢复跟随"。</p>
+      <p class="hint">系统内部仍保留三层（总控 / 账号微调 / 老账号兼容），但界面上你只需要知道"改了就只影响这个号"。</p>
+    </div></details>
+  </div>
+
+  <!-- 第 7 步：试聊 -->
+  <div class="sec card">
+    <div class="sec-hd"><span class="num">6</span><div><h3>改完先试，再放行</h3><div class="hint">当客户打一句话，走的是线上同一条链路，<b>但不发给任何真人</b>。这就是原来的沙盒，保留了。</div></div><span class="when ok">所有档位都有</span></div>
+    <div class="grid g3" style="margin-bottom:10px">
+      <div><label class="lbl">用哪个号</label><div class="field">保证有票（2207900297890）</div></div>
+      <div><label class="lbl">哪个商品</label><div class="field">自动认 / 手选一个</div></div>
+      <div><label class="lbl">问一句</label><div class="field ph">跨年场内场多少钱？</div></div>
+    </div>
+    <div class="chat">
+      <div class="bubble q">跨年场内场多少钱？</div>
+      <div class="bubble a" id="demoReply">跨年场内场帮抢 600，要几张？</div>
+    </div>
+    <div class="meta" id="demoMeta">闸门：<span class="pass">放行</span> · 票务：yes · 报价 600 来自商品档案 · 没有改价</div>
+    <p class="hint" style="margin:10px 0 0">试出满意的话可以"存为回归"——以后改规则把价格改错了，回归测试会拦下来。</p>
+  </div>
+
+  <!-- 位置与闸门：老板要能亲手开的开关 -->
+  <div class="sec card" data-mode="ai_quote ai_guide ai_full">
+    <div class="sec-hd"><span class="num">5</span><div><h3>位置与闸门</h3><div class="hint">这些是<b>开关</b>，你自己开或关。全局共用，改一次所有账号生效。下面每行右边都能拨。</div></div><span class="when ok">只在 AI 档显示</span></div>
+
+    <table>
+      <thead><tr><th style="width:24%">开关</th><th>它到底管什么（大白话）</th><th style="width:76px">开/关</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><b>位置规则总开关</b></td>
+          <td>管"能不能跟客户说具体位置"。关掉就按老办法回，下面几条也一起失效。</td>
+          <td><span class="pill p-green">开</span></td>
+        </tr>
+        <tr>
+          <td><b>同行票报不报区域</b></td>
+          <td>同行调来的票没固定位置。<b>开</b>＝客户问了才说"大概内场/看台"；<b>关</b>＝连区域都不提，只说位置随机。</td>
+          <td><span class="pill p-gray">关</span></td>
+        </tr>
+        <tr>
+          <td><b>能不能承诺排位/座位号</b></td>
+          <td>"给你留 8 排 12 号"这种话能不能说。只有自有票才敢开；同行票、代拍票开了就是给自己挖坑。</td>
+          <td><span class="pill p-gray">关</span></td>
+        </tr>
+        <tr>
+          <td><b>价格闸门</b></td>
+          <td>AI 要是自己改了价、或把票面数字当售价报，<b>整句话作废</b>，改发系统算好的原价。这是防赔钱的保险，建议一直开。</td>
+          <td><span class="pill p-green">开</span></td>
+        </tr>
+        <tr>
+          <td><b>红线词闸门</b></td>
+          <td>AI 说出禁词（成本、微信、身份证……）就整句作废、回退原话。跟第 3 步那张禁词表配合用。</td>
+          <td><span class="pill p-green">开</span></td>
+        </tr>
+      </tbody>
+    </table>
+    <p class="hint" style="margin:10px 0 0">这两项<b>不是系统兜底、是你能操作的开关</b>：位置说不说到什么程度由你定，闸门要不要拦由你定。场次识别和价格才是系统自己认、自己算，不用你配。</p>
+  </div>
+
+  <!-- 高级 -->
+  <details style="margin-top:18px">
+    <summary>高级：接口 Key、模型、大额确认、技术闸门（技术/管理员才动）</summary>
+    <div class="body">
+      <p>服务商 / 接口地址 / 模型 / API Key 只在总控填一次；大额回复人工确认、红线识别的开关也在这里。</p>
+      <p class="hint">这些<b>不影响你"怎么跟客户说话"</b>，所以默认收起来。老板调话术不用碰。</p>
+    </div>
+  </details>
+</div>
+
+<!-- ======================= 页面 2：旧配置去哪了 ======================= -->
+<div class="page" id="p2">
+  <h2>旧配置去哪了</h2>
+  <p class="lead">左边是现在页面上真实存在的东西（按源码逐项核对），右边是这一版的处理。<b>没有删功能，只是按"什么时候用"重新归位。</b></p>
+  <table class="cmp">
+    <thead><tr><th>现在在哪（真实页面）</th><th>现在的问题</th><th>新版怎么处理</th></tr></thead>
+    <tbody>
+      <tr><td>账号页 ·「客服工作方式」5 档弹窗</td><td class="old">真正的开关在这里，配置却在另一个页面，两处都要改对</td><td class="new">收进新版第 0 步，一个选择同时写两个字段，账号页不再需要配 AI</td></tr>
+      <tr><td>账号页 · 高级两套开关 + AI 介入深度</td><td class="old">reply_mode 与 ai_chat_mode 都有 off/quote_only，含义不同</td><td class="new">保留在账号页"高级"折叠里，给精细控制用，主流程不出现</td></tr>
+      <tr><td>AI 总控 · AI 连接（服务商/地址/模型/Key）</td><td class="old">和"怎么说话"混在一页，看着像必须配</td><td class="new">收进新版「高级」折叠，默认不看</td></tr>
+      <tr><td>AI 总控 · 补充说明（Word / 大文本框）</td><td class="old">和主规则书、账号微调、人设预设共 4 层，互相覆盖</td><td class="new">合并成第 2 步「它怎么说话」一个区域；只留一个地方写要求</td></tr>
+      <tr><td>AI 总控 · 主规则书（身份/语气/字数/行为准则/额外交代）</td><td class="old">5 个子块，行为准则还要一条条点开</td><td class="new">身份/风格/字数进第 2 步；行为准则默认折叠"不用改"</td></tr>
+      <tr><td>AI 总控 · 跟它聊改补充说明</td><td class="old">聊天改规则，产出还要手动"采纳"，容易忘</td><td class="new">保留在第 2 步的"用大白话让它改"，产出直接落到同一个框</td></tr>
+      <tr><td>AI 总控 · 红线词</td><td class="old">和规则书里的旧禁词字段两处并存</td><td class="new">只留第 3 步一处；旧的自动归入新词表，不再有第二处</td></tr>
+      <tr><td>AI 总控 · 固定问答</td><td class="old">和政策知识库都是"标准答案"，两处维护</td><td class="new">合并成第 4 步「常见问题的标准答案」一张表</td></tr>
+      <tr><td>AI 总控 · 大额回复人工确认 + 待确认队列</td><td class="old">夹在规则中间，其实和"怎么说话"无关</td><td class="new">收进「高级」，队列仍可在顶部提醒</td></tr>
+      <tr><td>AI 总控 · 沙盒试聊</td><td class="old">好用，但在长页面最底下，改完要滚很久</td><td class="new">保留并做成第 6 步"改完就试"，紧跟配置区</td></tr>
+      <tr><td>话术页 · AI 开「位置与话术规则」8 个板块</td><td class="old">位置口径、词表、话术模板、逐档报价、开头轮换、闸门全挤一页</td><td class="new">拆开：位置承诺规则进「高级」（业务硬约束，不用常改）；AI 话术骨架进第 2 步</td></tr>
+      <tr><td>话术页 · AI 关「报价话术模板」</td><td class="old">藏在二级切换里，很多人不知道有它</td><td class="new">升为第 2 步，选 AI 关那一档就直接看到</td></tr>
+      <tr><td>政策知识库</td><td class="old">单独的菜单，和固定问答重复</td><td class="new">合并进第 4 步，保留原数据不丢</td></tr>
+      <tr><td>账号微调（AI 规则书）</td><td class="old">和总控、补充说明混在一起，不知道继承关系</td><td class="new">第 5 步折叠，顶部一句话："默认所有号一样，只有例外才改"</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<!-- ======================= 页面 3：说明书 ======================= -->
+<div class="page" id="p3">
+  <h2>AI 配置使用说明书（大白话版）</h2>
+  <p class="lead">先记住一句话：<b>价格永远是系统算的，AI 只负责把这句话说得像个人。</b>下面按你实际会遇到的情况看。</p>
+
+  <div class="sec card">
+    <h3>情况一：我不想用 AI，就想固定话术自动报价</h3>
+    <p class="hint">这是"AI 关闭"档。客户问价 → 系统算好价 → 填进你写好的话术里发出去；别的消息不自动回。</p>
+    <p>要配的只有两处：<b>① 选这一档；② 写好"有票/没票/没听清"三句话。</b>价格写 <code>{价格}</code> 占位就行，不用你填数。</p>
+  </div>
+
+  <div class="sec card">
+    <h3>情况二：我想让 AI 接话，但不许它乱说</h3>
+    <p class="hint">这是"AI 只报价 / AI 报价+引导"档。AI 会用更自然的说法报系统给的价。</p>
+    <p>要配的只有三处：<b>① 选档；② 写它是谁、什么风格（一句话）；③ 红线词（默认就够）。</b></p>
+    <p class="hint">你不用担心它记不住规矩——价格能不能改、票面数字能不能当售价，闸门会拦，<b>模型再怎么说也绕不过去</b>。位置说到什么程度、闸门要不要拦，在配置页第 5 步有开关给你拨。</p>
+  </div>
+
+  <div class="sec card">
+    <h3>情况三：我想让 AI 连闲聊、取票、真假都答</h3>
+    <p>选"AI 全程接管"。加一句：涉及口径的问题（取票、退改、真假、私下交易）写进<b>常见问题标准答案</b>，不调 AI，回答最稳。</p>
+    <p class="hint">价格相关的问题<b>不要</b>写进标准答案，否则客户问别场次的价也会命中旧答案。</p>
+  </div>
+
+  <div class="sec card">
+    <h3>改错了怎么救</h3>
+    <div class="faq"><div class="q">改完话术，客户那边没变化？</div><div class="a">八成是账号档位没选到 AI 档，或者改的是另一套话术（AI 关那套）。新版按档位显示，不会再出现这个问题。</div></div>
+    <div class="faq"><div class="q">AI 说了一句"就这一张"，被拦了？</div><div class="a">命中红线词，闸门自动回退系统原话。这是保护，不是故障。想放宽就把那个词从红线词里删掉。</div></div>
+    <div class="faq"><div class="q">客户问"跨年场"，它没报对价？</div><div class="a">去商品档案给这个商品加演出场次：名称「跨年场」、别名「跨年,元旦」、日期「12-31,1-1」。不需要教 AI，它按你录的认。</div></div>
+    <div class="faq"><div class="q">想让所有号都用同一套话？</div><div class="a">默认就是这样。只有你手动改过某个号的"账号微调"，它才会不一样。点"恢复跟随"就回来了。</div></div>
+    <div class="faq"><div class="q">改坏了能退回去吗？</div><div class="a">能。每次上线前我会打一个回滚标记，出问题一条命令退回改之前。</div></div>
+  </div>
+
+  <div class="banner pro" style="margin-top:18px">
+    <b>给老板的一句话总结：</b>以后配 AI 就是「选账号和档 →（AI 开时）写它怎么说、拨位置与闸门开关 → 试一句」。价格和场次识别是系统自己算、自己认，你不用配；位置和闸门有开关，你自己拨。
+  </div>
+</div>
+</main>
+
+<div class="bar"><div class="in">
+  <button class="btn pri" onclick="alert('原型演示：真实页面里这里保存全局配置')">保存配置</button>
+  <button class="btn" onclick="tab('p1',document.querySelector('.tabs button'))">回到配置页</button>
+  <span class="notice">这是原型，不连数据库；点了不会真的改配置。</span>
+</div></div>
+
+<script>
+const MODES = [
+  {key:'human', name:'全人工', desc:'什么都不自动做，你自己聊。系统只在后台查价记日志。', foot:'不用配任何 AI 项'},
+  {key:'template_only', name:'只报价，不接 AI', desc:'客户问价自动回，用你写好的固定话术填价格；其他消息不回。', foot:'要配：固定话术'},
+  {key:'ai_quote', name:'AI 只报价', desc:'AI 用自然的话报准价，不主动推销、不闲聊。', foot:'要配：怎么说话 + 红线词'},
+  {key:'ai_guide', name:'AI 报价 + 引导', desc:'报完价顺势问要几张、引导拍下。推荐。', foot:'要配：怎么说话 + 红线词', rec:'推荐'},
+  {key:'ai_full', name:'AI 全程接管', desc:'取票、真假、闲聊都由 AI 接；价格仍由系统给。', foot:'还要配：常见问题答案'},
+];
+const demo = {
+  human:'（不自动回复，你自己聊）',
+  template_only:'有的，内场 980 到手 ¥1,400，要几张？',
+  ai_quote:'有票，跨年场内场 ¥600，要几张？',
+  ai_guide:'跨年场内场 ¥600 有票，要几张？定了直接拍就行。',
+  ai_full:'跨年场内场 ¥600 有票～要几张？拍下我给你锁票。'
+};
+let cur='ai_guide';
+function renderModes(){
+  document.getElementById('modes').innerHTML = MODES.map(m=>
+    `<div class="mode ${m.key===cur?'on':''}" onclick="pick('${m.key}')">
+       ${m.rec?`<span class="rec">${m.rec}</span>`:''}
+       <div class="mt"><i></i>${m.name}</div>
+       <div class="md">${m.desc}</div>
+       <div class="mf">${m.foot}</div>
+     </div>`).join('');
+}
+function pick(key){
+  cur=key;
+  renderModes();
+  document.querySelectorAll('[data-mode]').forEach(el=>{
+    const show = el.dataset.mode.split(' ').includes(key);
+    el.style.display = show?'':'none';
+  });
+  const r=document.getElementById('demoReply'), m=document.getElementById('demoMeta');
+  r.textContent=demo[key];
+  if(key==='human'){m.innerHTML='当前档位不自动回复，沙盒只做报价演示';}
+  else if(key==='template_only'){m.innerHTML='闸门：<span class="pass">模板直发</span> · 价格由系统填入 · 不调 AI';}
+  else{m.innerHTML='闸门：<span class="pass">放行</span> · 票务：yes · 报价来自商品档案 · 没有改价';}
+}
+function tab(id,btn){
+  document.querySelectorAll('.page').forEach(p=>p.classList.toggle('on',p.id===id));
+  document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('on',b===btn));
+  window.scrollTo({top:0,behavior:'smooth'});
+}
+renderModes();pick('ai_guide');
+</script>
+</body>
+</html>

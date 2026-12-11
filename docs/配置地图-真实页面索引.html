@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>配置地图 · 真实页面索引</title>
+<style>
+  :root{
+    --ink:#1c2430; --ink2:#4a5768; --ink3:#8b97a8; --line:#e3e8ef;
+    --bg:#f6f8fb; --card:#fff;
+    --blue:#2f6fed; --blue-bg:#eef4ff; --blue-line:#cfe0ff;
+    --green:#12996b; --green-bg:#e9f8f1; --green-line:#bfe6d4;
+    --amber:#b9770a; --amber-bg:#fff6e5; --amber-line:#f3ddb0;
+    --red:#c8372d; --red-bg:#fdeeec; --red-line:#f3ccc7;
+    --violet:#7a4fe0; --violet-bg:#f3eefe; --violet-line:#ddd0fb;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans SC",sans-serif;
+    font-size:15px;line-height:1.6}
+  header{background:#fff;border-bottom:1px solid var(--line);padding:14px 28px;position:sticky;top:0;z-index:10}
+  header .in{max-width:1280px;margin:0 auto;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+  h1{font-size:18px;margin:0}
+  header .sub{font-size:12px;color:var(--ink3)}
+  header .badge{margin-left:auto;font-size:12px;color:var(--green);background:var(--green-bg);border:1px solid var(--green-line);border-radius:999px;padding:3px 12px}
+  main{max-width:1280px;margin:0 auto;padding:26px 28px 70px}
+  h2{font-size:16px;margin:0 0 12px}
+  h2 span{font-size:12px;color:var(--ink3);font-weight:400;margin-left:8px}
+
+  /* 两个基本盘 */
+  .base{display:grid;grid-template-columns:1fr 44px 1fr;gap:0;align-items:stretch;margin-bottom:30px}
+  .basebox{border-radius:14px;padding:20px 22px;border:1.5px solid}
+  .basebox.g{background:var(--blue-bg);border-color:var(--blue-line)}
+  .basebox.a{background:var(--violet-bg);border-color:var(--violet-line)}
+  .basebox .t{font-size:17px;font-weight:700;display:flex;align-items:center;gap:10px}
+  .basebox .scope{font-size:12px;font-weight:600;padding:2px 10px;border-radius:999px;background:#fff}
+  .basebox.g .scope{color:var(--blue)} .basebox.a .scope{color:var(--violet)}
+  .basebox .rows{margin-top:14px;display:grid;gap:8px}
+  .basebox .row{background:#fff;border-radius:9px;padding:8px 12px;font-size:13px;display:flex;justify-content:space-between;gap:12px}
+  .basebox .row b{font-weight:600}
+  .basebox .row em{font-style:normal;color:var(--ink3);font-size:12px;text-align:right}
+  .arrow{display:flex;align-items:center;justify-content:center;color:var(--ink3);font-size:22px}
+
+  /* 按事找页 */
+  table{width:100%;border-collapse:collapse;background:#fff;border:1px solid var(--line);border-radius:13px;overflow:hidden;font-size:13px}
+  th,td{padding:11px 14px;text-align:left;border-bottom:1px solid var(--line);vertical-align:middle}
+  th{background:#fafbfd;color:var(--ink3);font-size:12px;font-weight:600}
+  tr:last-child td{border-bottom:none}
+  td .where{font-weight:600;color:var(--ink)}
+  .scopeTag{font-size:11px;padding:2px 9px;border-radius:999px;white-space:nowrap;display:inline-block}
+  .s-global{background:var(--blue-bg);color:var(--blue)}
+  .s-account{background:var(--violet-bg);color:var(--violet)}
+  .s-item{background:var(--green-bg);color:var(--green)}
+  .s-auto{background:#eef1f5;color:#647084}
+
+  /* 真实页面卡片 */
+  .pages{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+  @media(max-width:1000px){.pages{grid-template-columns:repeat(2,minmax(0,1fr))}}
+  @media(max-width:680px){.pages{grid-template-columns:1fr}.base{grid-template-columns:1fr}.arrow{padding:10px 0}}
+  .pg{background:#fff;border:1px solid var(--line);border-radius:13px;padding:16px 17px}
+  .pg .no{font-size:11px;color:var(--ink3);letter-spacing:.5px}
+  .pg .name{font-size:15px;font-weight:700;margin:2px 0 10px}
+  .chips{display:flex;flex-wrap:wrap;gap:6px}
+  .chip{font-size:12px;border:1px solid var(--line);border-radius:8px;padding:4px 9px;color:var(--ink2);background:#fcfdff}
+  .chip.on{background:var(--amber-bg);border-color:var(--amber-line);color:var(--amber);font-weight:600}
+  .chip.lock{background:#f4f6f9;border-color:var(--line);color:var(--ink3)}
+  .pg .foot{margin-top:12px;padding-top:10px;border-top:1px dashed var(--line);font-size:12px;color:var(--ink3)}
+
+  .note{margin-top:26px;background:#fff;border:1px solid var(--line);border-left:3px solid var(--ink);border-radius:11px;padding:14px 18px;font-size:13px;color:var(--ink2)}
+  .note b{color:var(--ink)}
+</style>
+</head>
+<body>
+<header><div class="in">
+  <h1>配置地图</h1>
+  <span class="sub">你要改什么 → 去哪个真实页面 → 影响谁</span>
+  <span class="badge">不新增页面 · 不改代码</span>
+</div></header>
+
+<main>
+
+  <h2>先分清两种改法<span>这是"总控"存在的唯一原因</span></h2>
+  <div class="base">
+    <div class="basebox g">
+      <div class="t">总控 <span class="scope">一份 · 全部账号</span></div>
+      <div class="rows">
+        <div class="row"><b>AI 连接</b><em>Key / 模型</em></div>
+        <div class="row"><b>票务总知识</b><em>所有票都懂的常识，可传 Word</em></div>
+        <div class="row"><b>主规则书</b><em>身份、语气、字数、行为</em></div>
+        <div class="row"><b>红线词 · 固定问答 · 大额确认</b><em>共用一套</em></div>
+      </div>
+    </div>
+    <div class="arrow">→</div>
+    <div class="basebox a">
+      <div class="t">账号微调 <span class="scope">每账号 · 只写差异</span></div>
+      <div class="rows">
+        <div class="row"><b>接不接 AI、接多深</b><em>5 档，可批量</em></div>
+        <div class="row"><b>这个账号的规则书差异</b><em>没差异就留空，自动继承总控</em></div>
+        <div class="row"><b>这个账号的补充备注、工作时间</b><em>只影响它自己</em></div>
+        <div class="row"><b>高级：单独指定 Key / 模型</b><em>默认收起，一般不用</em></div>
+      </div>
+    </div>
+  </div>
+
+  <h2>按事找页</h2>
+  <table>
+    <thead><tr><th style="width:30%">你想改什么</th><th style="width:38%">去这个真实页面</th><th>影响范围</th></tr></thead>
+    <tbody>
+      <tr><td>让某账号接 AI / 不接 / 全接</td><td class="where">账号 → 客服工作方式（可多选批量）</td><td><span class="scopeTag s-account">单账号 / 批量</span></td></tr>
+      <tr><td>改 Key、模型</td><td class="where">客服配置 → 说话的底子 → AI 连接</td><td><span class="scopeTag s-global">全部账号</span></td></tr>
+      <tr><td>教 AI 票务通用常识（"数学是什么"）</td><td class="where">客服配置 → 说话的底子 → 补充说明 / 传 Word</td><td><span class="scopeTag s-global">全部账号</span></td></tr>
+      <tr><td>改语气、身份、字数</td><td class="where">客服配置 → 说话的底子 → 主规则书</td><td><span class="scopeTag s-global">全部账号</span></td></tr>
+      <tr><td>加禁词</td><td class="where">客服配置 → 说话的底子 → 红线词</td><td><span class="scopeTag s-global">全部账号</span></td></tr>
+      <tr><td>加"取票/退票"标准答案</td><td class="where">客服配置 → 政策知识库；固定问答在说话的底子</td><td><span class="scopeTag s-global">全部账号</span></td></tr>
+      <tr><td>位置能说多细、闸门拦不拦</td><td class="where">客服配置 → 位置与话术规则（开关都能拨）</td><td><span class="scopeTag s-global">全部账号</span></td></tr>
+      <tr><td>改某张票的艺人/场次/票面/座位/代拍价</td><td class="where">商品档案 → 打开那个商品</td><td><span class="scopeTag s-item">单张票</span></td></tr>
+      <tr><td>改 AI 关时的固定话术</td><td class="where">客服配置 → 话术模板</td><td><span class="scopeTag s-account">AI 关的账号</span></td></tr>
+      <tr><td>改群票加价幅度</td><td class="where">票务系统 → 客服问答 → 报价规则</td><td><span class="scopeTag s-item">票务侧</span></td></tr>
+      <tr><td>报多少钱、客户说"跨年"认哪一场</td><td class="where">没有配置项</td><td><span class="scopeTag s-auto">系统自动</span></td></tr>
+    </tbody>
+  </table>
+
+  <h2 style="margin-top:30px">五个页面的真实内容</h2>
+  <div class="pages">
+    <div class="pg">
+      <div class="no">页面 01</div><div class="name">账号</div>
+      <div class="chips">
+        <span class="chip on">5 档工作方式</span><span class="chip">批量设置</span>
+        <span class="chip">规则书微调</span><span class="chip">账号备注</span>
+        <span class="chip">工作时间</span><span class="chip">单独 Key/模型</span>
+      </div>
+      <div class="foot">决定"这个号怎么干活"。全局的内容它自动继承。</div>
+    </div>
+    <div class="pg">
+      <div class="no">页面 02</div><div class="name">客服配置 → 说话的底子</div>
+      <div class="chips">
+        <span class="chip on">AI 连接</span><span class="chip on">补充说明 / Word</span>
+        <span class="chip on">主规则书</span><span class="chip">聊天改规则</span>
+        <span class="chip">红线词</span><span class="chip">固定问答</span>
+        <span class="chip">大额确认</span><span class="chip">沙盒试聊</span>
+      </div>
+      <div class="foot">现在 8 个板块挤在一页。这是全局默认，不是账号设置。</div>
+    </div>
+    <div class="pg">
+      <div class="no">页面 03</div><div class="name">客服配置 → 位置与话术规则</div>
+      <div class="chips">
+        <span class="chip on">位置规则总开关</span><span class="chip on">同行票报不报区域</span>
+        <span class="chip on">能说第几排</span><span class="chip on">能说几号座</span>
+        <span class="chip on">票面拆解</span><span class="chip on">价格闸门</span>
+        <span class="chip on">红线词闸门</span>
+      </div>
+      <div class="foot">这里全是能亲手拨的开关，不隐藏、不叫"系统兜底"。</div>
+    </div>
+    <div class="pg">
+      <div class="no">页面 04</div><div class="name">商品档案</div>
+      <div class="chips">
+        <span class="chip">艺人 / 场馆 / 日期</span><span class="chip">演出场次</span>
+        <span class="chip">票面资料库</span><span class="chip">座位 / 区域说明</span>
+        <span class="chip">代拍价目表</span>
+      </div>
+      <div class="foot">每张票只在这里录一次。AI 配置页不放这些字段。</div>
+    </div>
+    <div class="pg">
+      <div class="no">页面 05</div><div class="name">客服配置 → 话术模板 / 政策知识库</div>
+      <div class="chips">
+        <span class="chip">有票怎么回</span><span class="chip">没票怎么回</span>
+        <span class="chip">没听清怎么问</span><span class="chip">政策条款新增</span>
+      </div>
+      <div class="foot">AI 关的时候走话术模板；标准答案走政策库。</div>
+    </div>
+    <div class="pg">
+      <div class="no">系统自动</div><div class="name">不用你配</div>
+      <div class="chips">
+        <span class="chip lock">价格（群票加价 / 自有票 / 代拍价目表）</span>
+        <span class="chip lock">客户说"跨年"认到哪一场</span>
+      </div>
+      <div class="foot">系统算好才交给它说。AI 没有改价权。</div>
+    </div>
+  </div>
+
+  <div class="note"><b>这份是地图，不是新页面。</b>它只回答"我这件事去哪改"。现在这套东西分散在 5 个页面是事实，地图不搬动它们，所以不会弄坏任何功能。要合并成一个页面，看另一份《AI 配置合并页原型 v5》。</div>
+
+</main>
+</body>
+</html>

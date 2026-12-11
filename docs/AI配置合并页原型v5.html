@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI 客服配置 · 合并页原型 v5</title>
+<style>
+  :root{
+    --ink:#1c2430;--ink2:#4a5768;--ink3:#8b97a8;--line:#e3e8ef;
+    --bg:#f6f8fb;--card:#fff;
+    --blue:#2f6fed;--blue-bg:#eef4ff;--blue-line:#cfe0ff;
+    --green:#12996b;--green-bg:#e9f8f1;--green-line:#bfe6d4;
+    --amber:#b9770a;--amber-bg:#fff6e5;--amber-line:#f3ddb0;
+    --red:#c8372d;--red-bg:#fdeeec;--red-line:#f3ccc7;
+    --violet:#7a4fe0;--violet-bg:#f3eefe;--violet-line:#ddd0fb;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans SC",sans-serif;
+    font-size:15px;line-height:1.6}
+  header{position:sticky;top:0;z-index:30;background:#fff;border-bottom:1px solid var(--line)}
+  .hd{max-width:1200px;margin:0 auto;padding:12px 24px;display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+  .hd h1{font-size:17px;margin:0;font-weight:700}
+  .scope{display:flex;gap:3px;background:#f1f4f9;border-radius:10px;padding:3px;margin-left:8px}
+  .scope button{font-size:13px;padding:6px 14px;border:0;border-radius:8px;background:transparent;color:var(--ink2);cursor:pointer;font-weight:600}
+  .scope button.on{background:#fff;color:var(--blue);box-shadow:0 1px 4px rgba(0,0,0,.08)}
+  .scope button.acct.on{color:var(--violet)}
+  .hd .meta{margin-left:auto;font-size:12px;color:var(--ink3)}
+  main{max-width:1200px;margin:0 auto;padding:24px 24px 90px}
+  .view{display:none}.view.on{display:block}
+
+  /* 继承色条：左边一条=继承总控；右边一条=本账号专属 */
+  .sec{position:relative;background:var(--card);border:1px solid var(--line);border-radius:13px;padding:16px 18px 16px 22px;margin-bottom:12px}
+  .sec.inh:before,.sec.own:before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;border-radius:13px 0 0 13px}
+  .sec.inh:before{background:var(--blue)} .sec.own:before{background:var(--violet)}
+  .sec-hd{display:flex;align-items:center;gap:10px;margin-bottom:11px}
+  .sec-hd h3{font-size:15px;margin:0;font-weight:700}
+  .scopeTag{font-size:11px;padding:2px 9px;border-radius:999px}
+  .sec.inh .scopeTag{background:var(--blue-bg);color:var(--blue)}
+  .sec.own .scopeTag{background:var(--violet-bg);color:var(--violet)}
+  .sec-hd .right{margin-left:auto;font-size:12px;color:var(--ink3)}
+
+  .lbl{font-size:12px;color:var(--ink2);font-weight:600;display:block;margin-bottom:4px}
+  .field{border:1px solid var(--line);border-radius:9px;padding:8px 11px;background:#fcfdff;font-size:13px;color:var(--ink2)}
+  .field.ph{color:var(--ink3)}
+  .g2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+  .g3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+  .g4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+  @media(max-width:900px){.g2,.g3,.g4{grid-template-columns:1fr 1fr}}
+  @media(max-width:620px){.g2,.g3,.g4,.modes{grid-template-columns:1fr}}
+
+  .btn{font-size:12px;padding:6px 12px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink2);cursor:pointer}
+  .btn.pri{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}
+  .entry{display:flex;align-items:center;gap:8px;border:1px dashed var(--line);border-radius:9px;padding:9px 12px;background:#fcfdff;font-size:13px;color:var(--ink2)}
+  .entry .go{margin-left:auto;color:var(--blue);font-weight:600;font-size:12px}
+
+  /* 账号档位卡 */
+  .modes{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:9px;margin-bottom:14px}
+  .mode{position:relative;border:1.5px solid var(--line);border-radius:11px;background:#fff;padding:12px 11px;cursor:pointer;min-height:104px}
+  .mode.on{border-color:var(--violet);background:var(--violet-bg)}
+  .mode .mt{font-size:13px;font-weight:700}
+  .mode .md{font-size:11px;color:var(--ink2);margin-top:5px;line-height:1.5}
+  .mode .mf{font-size:11px;color:var(--ink3);margin-top:6px;border-top:1px dashed var(--line);padding-top:5px}
+  .mode .rec{position:absolute;top:-8px;right:6px;font-size:10px;background:var(--green);color:#fff;border-radius:999px;padding:1px 7px}
+
+  /* 开关 */
+  .sw{display:flex;align-items:center;gap:9px;font-size:13px}
+  .sw .track{width:34px;height:19px;border-radius:999px;background:#cfd6e0;position:relative;cursor:pointer;flex:0 0 34px;transition:.16s}
+  .sw .track:after{content:"";position:absolute;top:2px;left:2px;width:15px;height:15px;border-radius:50%;background:#fff;transition:.16s}
+  .sw .track.on{background:var(--green)} .sw .track.on:after{left:17px}
+  .sw .track.warn.on{background:var(--blue)}
+  .swrow{display:flex;align-items:center;gap:14px;padding:8px 0;border-bottom:1px dashed var(--line)}
+  .swrow:last-child{border-bottom:none}
+  .swrow .who{width:150px;flex:0 0 150px;color:var(--ink2);font-size:13px}
+  .swrow .what{flex:1;font-size:12px;color:var(--ink3)}
+  .swrow.risk .who{color:var(--red);font-weight:600}
+
+  .acbar{background:var(--violet-bg);border:1px solid var(--violet-line);border-radius:10px;padding:9px 13px;font-size:12px;color:var(--violet);margin-bottom:14px}
+  .foot{max-width:1200px;margin:0 auto;padding:0 24px 30px;font-size:12px;color:var(--ink3)}
+  details summary{cursor:pointer;font-size:13px;color:var(--ink2);font-weight:600}
+</style>
+</head>
+<body>
+<header><div class="hd">
+  <h1>AI 客服配置</h1>
+  <div class="scope">
+    <button id="sGlobal" class="on" onclick="scope('global')">总控 · 全部账号</button>
+    <button id="sAcct" class="acct" onclick="scope('acct')">某个账号</button>
+  </div>
+  <span class="meta">左侧蓝条＝继承总控　左侧紫条＝本账号专属</span>
+</div></header>
+
+<main>
+
+<!-- ============ 总控视图 ============ -->
+<div id="vGlobal" class="view on">
+
+  <div class="sec inh">
+    <div class="sec-hd"><h3>它接什么</h3><span class="scopeTag">全部账号继承</span></div>
+    <div class="g2">
+      <div><span class="lbl">接口 Key</span><div class="field ph">sk-••••••••••••</div></div>
+      <div><span class="lbl">模型</span><div class="field ph">选择模型</div></div>
+    </div>
+  </div>
+
+  <div class="sec inh">
+    <div class="sec-hd"><h3>它懂什么 · 票务总知识</h3><span class="scopeTag">全部账号继承</span><span class="right">所有票都遵守的一份</span></div>
+    <div><span class="lbl">总说明</span><div class="field ph" style="min-height:76px">票面数字是面值不是售价；客户问哪天就报哪天；拿货价不许直接发客户……</div></div>
+    <div style="margin-top:10px"><button class="btn" onclick="void(0)">上传 Word 总说明</button></div>
+  </div>
+
+  <div class="sec inh">
+    <div class="sec-hd"><h3>它怎么说话</h3><span class="scopeTag">全部账号继承</span></div>
+    <div class="g4">
+      <div><span class="lbl">身份</span><div class="field ph">票务客服</div></div>
+      <div><span class="lbl">语气</span><div class="field ph">简短、像真人</div></div>
+      <div><span class="lbl">每句最多字</span><div class="field ph">40</div></div>
+      <div><span class="lbl">行为准则</span><div class="field ph">先报上限，可让价</div></div>
+    </div>
+  </div>
+
+  <div class="sec inh">
+    <div class="sec-hd"><h3>它不能说什么 · 红线词</h3><span class="scopeTag">全部账号继承</span><span class="right">命中就作废，发票务原话</span></div>
+    <div class="field ph">就这一张　保证有位置　本金　佣金　加我微信　私下转……</div>
+  </div>
+
+  <div class="sec inh">
+    <div class="sec-hd"><h3>常见问题标准答案</h3><span class="scopeTag">全部账号继承</span><span class="right">固定问答 + 政策库合一</span></div>
+    <table style="width:100%;border-collapse:collapse;font-size:13px">
+      <thead><tr><th style="text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);color:var(--ink3);font-size:12px">客户问</th><th style="text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);color:var(--ink3);font-size:12px">就这么答</th></tr></thead>
+      <tbody>
+        <tr><td style="padding:7px 8px;border-bottom:1px dashed var(--line)">怎么取票</td><td style="padding:7px 8px;border-bottom:1px dashed var(--line)">开场前平台出票，凭订单取</td></tr>
+        <tr><td style="padding:7px 8px;border-bottom:1px dashed var(--line)">能改期吗</td><td style="padding:7px 8px;border-bottom:1px dashed var(--line)">票务规则为准，具体我帮你确认</td></tr>
+        <tr><td style="padding:7px 8px">能微信吗</td><td style="padding:7px 8px">就在闲鱼拍，平台交易有保障</td></tr>
+      </tbody>
+    </table>
+    <div style="margin-top:10px"><button class="btn" onclick="void(0)">+ 新增一条</button></div>
+  </div>
+
+  <div class="sec inh">
+    <div class="sec-hd"><h3>护栏 · 能亲手拨的开关</h3><span class="scopeTag">全部账号继承</span></div>
+    <div class="g2">
+      <div>
+        <div class="swrow"><span class="who">位置规则总开关</span><span class="what">关掉＝全部按老办法说</span><span class="sw"><span class="track on" onclick="tog(this)"></span></span></div>
+        <div class="swrow"><span class="who">同行票报不报区域</span><span class="what">开＝客户问了才说大概区域</span><span class="sw"><span class="track on" onclick="tog(this)"></span></span></div>
+        <div class="swrow"><span class="who">能说第几排</span><span class="what">只有自有票才敢开</span><span class="sw"><span class="track" onclick="tog(this)"></span></span></div>
+        <div class="swrow"><span class="who">能说几号座</span><span class="what">只有自有票才敢开</span><span class="sw"><span class="track" onclick="tog(this)"></span></span></div>
+      </div>
+      <div>
+        <div class="swrow risk"><span class="who">价格闸门</span><span class="what">AI 改价就整句作废</span><span class="sw"><span class="track warn on" onclick="tog(this)"></span></span></div>
+        <div class="swrow risk"><span class="who">红线词闸门</span><span class="what">说禁词就整句作废</span><span class="sw"><span class="track warn on" onclick="tog(this)"></span></span></div>
+        <div class="swrow"><span class="who">票面拆解</span><span class="what">把"980"认成票面档</span><span class="sw"><span class="track on" onclick="tog(this)"></span></span></div>
+        <div class="swrow"><span class="who">大额人工确认</span><span class="what">大额先给你确认再发</span><span class="sw"><span class="track" onclick="tog(this)"></span></span></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="sec inh">
+    <div class="sec-hd"><h3>每张票的细节</h3><span class="scopeTag">不在本页填</span><span class="right">艺人 / 场馆 / 场次 / 票面 / 座位，都在这里</span></div>
+    <div class="entry">商品档案 · 一个商品一张卡<span class="go">去商品档案 →</span></div>
+  </div>
+
+  <div class="sec inh">
+    <div class="sec-hd"><h3>试一句</h3><span class="scopeTag">不发消息</span></div>
+    <div class="field ph">输入客户的话，看它最终会发什么、闸门有没有拦 → 试一句</div>
+  </div>
+
+</div>
+
+<!-- ============ 账号视图 ============ -->
+<div id="vAcct" class="view">
+
+  <div class="acbar">下面是这个账号自己的设置；上面总控的内容它自动继承，不用重复填。</div>
+
+  <div class="sec own">
+    <div class="sec-hd"><h3>这个账号接不接 AI</h3><span class="scopeTag">本账号专属</span><span class="right">选一档＝同时定"发不发 + AI 说不说"</span></div>
+    <div class="modes" id="modes"></div>
+  </div>
+
+  <div class="sec own">
+    <div class="sec-hd"><h3>和总控不一样的地方</h3><span class="scopeTag">只写差异</span><span class="right">留空＝完全跟随总控</span></div>
+    <div class="g2">
+      <div><span class="lbl">这个账号的规则书差异</span><div class="field ph" style="min-height:64px">例：这个号只做内场，别的话不说</div></div>
+      <div>
+        <span class="lbl">账号备注</span><div class="field ph" style="margin-bottom:10px">给 AI 看的一句提醒</div>
+        <span class="lbl">AI 工作时间</span><div class="field ph">09:00 – 23:00</div>
+      </div>
+    </div>
+    <details style="margin-top:12px"><summary>高级 · 单独指定 Key / 模型（默认收起）</summary>
+      <div class="body" style="padding-top:10px"><div class="g2">
+        <div><span class="lbl">单独 Key</span><div class="field ph">留空＝用总控的</div></div>
+        <div><span class="lbl">单独模型</span><div class="field ph">留空＝用总控的</div></div>
+      </div></div>
+    </details>
+  </div>
+
+</div>
+
+</main>
+
+<div class="foot">原型只演示结构，控件不写库、不改产品代码。v2 / v3 / v4 均保留。</div>
+
+<script>
+  function scope(which){
+    document.getElementById('vGlobal').classList.toggle('on', which==='global');
+    document.getElementById('vAcct').classList.toggle('on', which==='acct');
+    document.getElementById('sGlobal').classList.toggle('on', which==='global');
+    document.getElementById('sAcct').classList.toggle('on', which==='acct');
+  }
+  function tog(el){el.classList.toggle('on')}
+  var MODES=[
+    {k:'human',t:'全人工',d:'什么都不自动做，你自己聊',f:'不自动发、不查价'},
+    {k:'template',t:'只报价 · 不接 AI',d:'只回问价，用写好的话术',f:'走「话术模板」'},
+    {k:'ai_quote',t:'AI 只报价',d:'AI 说人话报个价，不推销',f:'走 AI 话术'},
+    {k:'ai_guide',t:'AI 报价 + 引导',d:'报价后问张数、引导拍下',f:'走 AI 话术'},
+    {k:'ai_full',t:'AI 全程接管',d:'闲聊/催单也接',f:'走 AI 话术'}
+  ];
+  var box=document.getElementById('modes');
+  MODES.forEach(function(m,i){
+    var d=document.createElement('div');
+    d.className='mode'+(i===3?' on':'');
+    d.innerHTML='<div class="mt">'+m.t+'</div><div class="md">'+m.d+'</div><div class="mf">'+m.f+'</div>'+(i===3?'<span class="rec">推荐</span>':'');
+    d.onclick=function(){box.querySelectorAll('.mode').forEach(function(x){x.classList.remove('on')});d.classList.add('on')};
+    box.appendChild(d);
+  });
+</script>
+</body>
+</html>

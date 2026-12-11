@@ -1,0 +1,725 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI 客服配置 · 产品决策与最终建议 v7</title>
+<style>
+  :root{
+    --ink:#1c2430; --ink2:#4a5768; --ink3:#8b97a8; --line:#e3e8ef;
+    --bg:#f6f8fb; --card:#ffffff;
+    --blue:#2f6fed; --blue-bg:#eef4ff;
+    --green:#12996b; --green-bg:#e9f8f1;
+    --amber:#b9770a; --amber-bg:#fff6e5;
+    --red:#c8372d; --red-bg:#fdeeec;
+    --violet:#7a4fe0; --violet-bg:#f3eefe;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans SC",sans-serif;
+    font-size:15px;line-height:1.7}
+  header{position:sticky;top:0;z-index:30;background:rgba(255,255,255,.95);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
+  .hd{max-width:1240px;margin:0 auto;padding:12px 24px;display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+  .hd h1{font-size:17px;margin:0;font-weight:700}
+  .hd .tag{font-size:11px;color:var(--ink3);border:1px solid var(--line);border-radius:999px;padding:1px 9px}
+  .tabs{display:flex;gap:4px;margin-left:auto;flex-wrap:wrap}
+  .tabs button{font-size:13px;padding:6px 13px;border:1px solid transparent;border-radius:9px;background:transparent;color:var(--ink2);cursor:pointer}
+  .tabs button.on{background:var(--blue-bg);color:var(--blue);border-color:#cfe0ff;font-weight:600}
+  main{max-width:1240px;margin:0 auto;padding:26px 24px 90px}
+  .page{display:none}
+  .page.on{display:block}
+  h2{font-size:19px;margin:0 0 6px;font-weight:700}
+  h3{font-size:15px;margin:0 0 4px;font-weight:700}
+  .lead{color:var(--ink2);font-size:14px;margin:0 0 18px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px 20px}
+  .sec{margin-bottom:18px}
+  .sec-hd{display:flex;align-items:flex-start;gap:11px;margin-bottom:10px}
+  .num{width:26px;height:26px;flex:0 0 26px;border-radius:8px;background:var(--ink);color:#fff;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center}
+  .when{font-size:12px;color:var(--amber);background:var(--amber-bg);border:1px solid #f3ddb0;border-radius:7px;padding:4px 9px;margin-left:auto;white-space:nowrap}
+  .when.ok{color:var(--green);background:var(--green-bg);border-color:#bfe6d4}
+  .hint{font-size:12px;color:var(--ink3);margin:2px 0 10px}
+  .hint b{color:var(--ink2)}
+  .grid{display:grid;gap:14px}
+  .g2{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .g3{grid-template-columns:repeat(3,minmax(0,1fr))}
+  @media(max-width:960px){.g2,.g3{grid-template-columns:1fr}}
+
+  .modes{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin-bottom:18px}
+  @media(max-width:1100px){.modes{grid-template-columns:repeat(3,minmax(0,1fr))}}
+  @media(max-width:720px){.modes{grid-template-columns:1fr}}
+  .mode{position:relative;border:1.5px solid var(--line);border-radius:13px;background:#fff;padding:13px 12px;cursor:pointer;transition:.15s;min-height:118px}
+  .mode:hover{border-color:#b9cdf5}
+  .mode.on{border-color:var(--blue);background:var(--blue-bg);box-shadow:0 3px 12px rgba(47,111,237,.12)}
+  .mode .mt{font-size:14px;font-weight:700;display:flex;align-items:center;gap:6px}
+  .mode .mt i{width:9px;height:9px;border-radius:50%;background:var(--ink3);display:inline-block;flex:0 0 9px}
+  .mode.on .mt i{background:var(--blue)}
+  .mode .md{font-size:12px;color:var(--ink2);margin-top:6px;line-height:1.6}
+  .mode .mf{font-size:11px;color:var(--ink3);margin-top:7px;border-top:1px dashed var(--line);padding-top:6px}
+  .mode .rec{position:absolute;top:-9px;right:8px;font-size:10px;background:var(--green);color:#fff;border-radius:999px;padding:1px 8px}
+
+  .field{border:1px solid var(--line);border-radius:9px;padding:8px 11px;background:#fcfdff;font-size:13px;color:var(--ink2)}
+  .field.ph{color:var(--ink3)}
+  .lbl{font-size:12px;color:var(--ink2);font-weight:600;display:block;margin-bottom:4px}
+  .pill{display:inline-block;font-size:11px;padding:1px 8px;border-radius:999px;margin-right:5px;cursor:pointer;border:1px solid transparent}
+  .p-green{background:#d6f0e4;color:#0f7a55;border-color:#bfe6d4}.p-blue{background:#dbe8ff;color:#1f56c4;border-color:#cfe0ff}
+  .p-amber{background:#fbe9c4;color:#8a5a05;border-color:#f3ddb0}.p-red{background:#f9d9d5;color:#a32e24;border-color:#f2c7c1}
+  .p-gray{background:#eef1f5;color:#647084;border-color:#e3e8ef}.p-violet{background:#e9e0ff;color:#6740bd;border-color:#ddd0ff}
+
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{font-size:12px;color:var(--ink3);font-weight:600;background:#fafbfd}
+  tr:last-child td{border-bottom:none}
+  code{font-family:ui-monospace,Menlo,Consolas,monospace;background:#f2f5f9;border-radius:4px;padding:1px 5px;font-size:12px;color:#b23c2e}
+
+  .chat{border:1px solid var(--line);border-radius:11px;background:#fafbfd;padding:12px;max-height:230px;overflow:auto}
+  .bubble{max-width:80%;border-radius:10px;padding:7px 11px;font-size:13px;margin-bottom:8px;line-height:1.6}
+  .bubble.q{background:var(--blue);color:#fff;margin-left:auto}
+  .bubble.a{background:#fff;border:1px solid var(--line);color:var(--ink)}
+  .meta{font-size:11px;color:var(--ink3);margin:-4px 0 10px}
+  .meta .pass{color:var(--green)}.meta .block{color:var(--amber)}
+  details{border:1px solid var(--line);border-radius:11px;background:#fff;padding:10px 14px;margin-top:10px}
+  summary{cursor:pointer;font-size:13px;font-weight:600;color:var(--ink2)}
+  details .body{padding-top:10px;font-size:13px;color:var(--ink2)}
+
+  .bar{position:sticky;bottom:0;z-index:20;background:rgba(255,255,255,.96);backdrop-filter:blur(6px);border-top:1px solid var(--line);margin-top:22px;padding:11px 0}
+  .bar .in{max-width:1240px;margin:0 auto;padding:0 24px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+  .btn{border:1px solid var(--line);background:#fff;border-radius:9px;padding:7px 15px;font-size:13px;cursor:pointer;color:var(--ink2)}
+  .btn.pri{background:var(--blue);color:#fff;border-color:var(--blue);font-weight:600}
+  .btn.file{background:var(--violet-bg);color:#6740bd;border-color:#ddd0ff}
+  .btn.file:before{content:"↑ "}
+  .notice{font-size:12px;color:var(--ink3)}
+  .upload{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;font-size:12px;color:var(--ink3)}
+  .switch{display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:13px;color:var(--ink2)}
+  .switch .track{width:34px;height:19px;border-radius:999px;background:#cfd6e0;position:relative;transition:.15s;display:inline-block}
+  .switch .track:after{content:"";position:absolute;top:2px;left:2px;width:15px;height:15px;border-radius:50%;background:#fff;transition:.15s}
+  .switch .track.on{background:var(--blue)}
+  .switch .track.on:after{left:17px}
+  .lite-only{display:block}
+  body.pro-mode .lite-only{display:none}
+  .pro-only{display:none}
+  body.pro-mode .pro-only{display:block}
+  .viewbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:18px;padding:11px 14px;border:1px solid var(--line);border-radius:12px;background:#fff;font-size:13px}
+  .viewbar b{color:var(--ink2)}
+  .viewbar .sp{margin-left:auto;color:var(--ink3);font-size:12px}
+  .whocares{font-size:11px;padding:1px 8px;border-radius:999px;margin-left:8px}
+  .whocares.never{background:#eef1f5;color:#647084}
+  .whocares.seldom{background:var(--amber-bg);color:var(--amber)}
+  .whocares.often{background:var(--green-bg);color:var(--green)}
+  .whocares.learn{background:var(--violet-bg);color:#6740bd}
+  .banner{border-radius:13px;padding:15px 18px;margin-bottom:20px;font-size:14px;line-height:1.75}
+  .banner.pro{background:var(--blue-bg);border:1px solid #cfe0ff;color:#22488f}
+  .banner.warn{background:var(--amber-bg);border:1px solid #f3ddb0;color:#7d5106}
+  .banner.good{background:var(--green-bg);border:1px solid #bfe6d4;color:#0d6e4d}
+  .banner b{font-weight:700}
+
+  .big-num{display:flex;gap:12px;margin:16px 0}
+  .big-num .n{flex:1;border:1px solid var(--line);border-radius:12px;background:#fff;padding:14px}
+  .big-num .n b{font-size:22px;display:block;color:var(--blue)}
+  .big-num .n span{font-size:12px;color:var(--ink3)}
+  .kv{display:grid;grid-template-columns:120px 1fr;gap:8px 14px;font-size:13px;align-items:start}
+  .kv .k{color:var(--ink3)}
+  .entry{border:1px dashed var(--line);border-radius:11px;padding:12px 14px;background:#fcfdff;display:flex;gap:12px;align-items:flex-start}
+  .entry .ei{width:30px;height:30px;flex:0 0 30px;border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;color:#fff}
+  .entry .eg{margin-left:auto;font-size:12px;color:var(--blue);white-space:nowrap}
+  .entry p{font-size:12px;color:var(--ink3);margin:2px 0 0}
+  .yes{color:var(--green);font-weight:600}.no{color:var(--red);font-weight:600}.mid{color:var(--amber);font-weight:600}
+  .step{display:flex;gap:12px;align-items:flex-start;margin:14px 0}
+  .step .s{width:26px;height:26px;flex:0 0 26px;border-radius:50%;background:var(--blue);color:#fff;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700}
+  .step .sb b{font-size:14px}.step .sb p{font-size:13px;color:var(--ink2);margin:3px 0 0}
+  .faq{border-bottom:1px solid var(--line);padding:10px 0}
+  .faq:last-child{border:none}
+  .faq .q{font-weight:600;font-size:14px}
+  .faq .a{font-size:13px;color:var(--ink2);margin-top:3px}
+  .kicker{font-size:11px;color:var(--ink3);letter-spacing:.5px;text-transform:uppercase;margin-bottom:4px}
+  .rule{font-size:12px;color:var(--ink2);padding:6px 0;border-bottom:1px dashed var(--line)}
+  .rule:last-child{border:none}
+  .rule .tagx{font-size:10px;border-radius:5px;padding:1px 6px;margin-right:6px}
+</style>
+</head>
+<body>
+<header>
+  <div class="hd">
+    <h1>AI 客服配置 · 产品决策与最终建议</h1>
+    <span class="tag">v7 · 给老板拍板用 · 不搬功能，只加一层壳 · 样式不锁死 V2</span>
+    <div class="tabs">
+      <button class="on" onclick="tab('p1',this)">① 先看结论</button>
+      <button onclick="tab('p2',this)">② 新页面长这样</button>
+      <button onclick="tab('p3',this)">③ 东西一个没丢</button>
+      <button onclick="tab('p4',this)">④ 大白话说明</button>
+    </div>
+  </div>
+</header>
+
+<main>
+
+<!-- ============ 页 1：结论 ============ -->
+<div class="page on" id="p1">
+  <div class="banner pro">
+    <b>一句话结论：别再重做配置了。前面 5 版被否，不是因为做得不够，是因为都在"重新摆功能"——每摆一次就丢一批。这一版反过来：一个功能都不搬，只在最前面加一层好看的壳。</b><br>
+    <span style="font-size:13px;opacity:.85">关于样式：你说了"不一定非得 V2，只是后来越改越丑"。所以这一版<b>不锁死 V2</b>——V2 只当作"顺眼的参照"，真正要守住的是下面这条：好看 + 看得懂 + 不丢东西。外壳长什么样，你说了算。</span>
+  </div>
+
+  <div class="sec card" style="border-color:#cfe0ff">
+    <div class="kicker">回答你刚才那段话 —— 我把理解掰正了</div>
+    <h2>你的问题不是"用得少"，是"不知道怎么用"</h2>
+    <p class="lead">我上一版理解错了，以为你嫌这些功能烦、用得少。你说得对：<b>是你根本不知道怎么用，所以给不出想法</b>。你举的商品档案就是最好的例子——那个你老用、一直在改、有想法，是因为<b>用着用着就懂了</b>。AI 这块你没咋测，没有这个"用→懂→有想法"的过程，产品经理堆再多你也判断不了。这不是你的问题，是缺一条上手路线。</p>
+    <table>
+      <thead><tr><th style="width:24%">按"你现在懂不懂"分</th><th style="width:36%">具体是哪些</th><th>怎么办</th></tr></thead>
+      <tbody>
+        <tr><td class="yes">① 你已经认识的</td><td>沙盒、红线词、账号微调</td><td>这是你自己说过、用过的。摆在眼前，不用解释。</td></tr>
+        <tr><td class="mid">② 听过得、但没真用过的</td><td>选档位、怎么说话、票务总知识、标准问答</td><td>这些你大概知道是干嘛的，只是没测过。<b>我给每一块写一句"什么时候你会想用它"</b>，你照着场景试，用一次就懂了。</td></tr>
+        <tr><td>③ 完全陌生、看着就懵的</td><td>价格闸门、区域词/位置词、逐档报价、话术模板、报价话术、防风控参数、AI 接口 Key</td><td><b>不是删，是给你一句人话解释：它干嘛、不管它会不会出问题。</b>绝大多数你不用动，但我让你看懂它，而不是藏起来假装没有。</td></tr>
+      </tbody>
+    </table>
+    <p class="hint" style="margin-top:12px"><b>和上一版的区别：</b>上一版我说"这些你永远不用管"——那是替你做决定，不对。这一版改成<b>"我告诉你它是什么，你以后自己判断"</b>。东西一个不删，也不替你决定，只是让你看得懂。</p>
+  </div>
+
+  <div class="sec card">
+    <div class="kicker">最重要的一件事</div>
+    <h2>给你一条上手路线：像熟悉商品档案那样熟悉 AI</h2>
+    <p class="lead">商品档案你怎么熟悉的？<b>老用、老改、有想法。</b>AI 这块缺的就是这个过程。所以别一上来就配 60 个开关，按这个顺序来，每步都在沙盒里试：</p>
+    <div class="step"><div class="s">1</div><div class="sb"><b>先只做一件事：在沙盒里拿 2-3 个真实问题试它</b><p>就用你平时客户真会问的，比如"20号980多少钱""有没有票"。看它答得对不对。<b>这一步你已经在做了，继续就行。</b></p></div></div>
+    <div class="step"><div class="s">2</div><div class="sb"><b>答得不对时，再顺着找是哪块管这件事</b><p>比如它说话太啰嗦 → 去"怎么说话"；它说了不该说的 → 去"红线词"。<b> problem-driven：出了问题才去找对应的开关，不用提前全懂。</b></p></div></div>
+    <div class="step"><div class="s">3</div><div class="sb"><b>用顺了、有想法了，你自然就知道要改什么</b><p>就像商品档案一样——现在你不用给想法是合理的，因为你还没用够。<b>等试出毛病了，你再来找我改，那时候你说得清，我也改得准。</b></p></div></div>
+    <div class="banner good" style="margin:14px 0 0;font-size:13px"><b>所以现在不用逼自己"想清楚要什么"。</b>你给不出想法不是你的问题，是还没到那一步。这一版页面把"先试、后用、再改"的路铺好了，你照着走，想法会自己冒出来。</div>
+  </div>
+
+  <div class="sec card">
+    <div class="kicker">你的方案，一句话</div>
+    <h2>加一页"日常首页"，老页面一个不动</h2>
+    <p class="lead">原来说的那些页面（客服配置、账号弹窗、防风控…）<b>全都留着、一个字不改</b>。只是在最前面加一个新首页：你熟悉的几块摆出来，陌生的收进「看全部」但<b>每块配一句人话解释</b>。你不用再记"哪个功能在哪个页面"——想找什么，都在一个页面上，还带着说明。</p>
+    <table>
+      <thead><tr><th style="width:30%">你会得到什么</th><th>说明</th></tr></thead>
+      <tbody>
+        <tr><td>眼前只剩你认识的 4 块</td><td>选档位 / 怎么说话 / 红线词 / 沙盒，默认就显示这些。</td></tr>
+        <tr><td>想不起来的功能能找到</td><td>点"看全部功能"，每块都标了"你多久用一次"，不会让你大海捞针。</td></tr>
+        <tr><td>账号弹窗不用再翻了</td><td>你说的"客服工作方式""防风控"那些藏在账号弹窗里的，档位选择搬到首页了；防风控这种老参数留在原地，带一句人话说明它干嘛的，你看懂就行。</td></tr>
+        <tr><td>不会弄坏</td><td>这一轮我一行产品代码都没动。等你点头才动，动手前也照旧先打个回滚标记。</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="sec card">
+    <div class="kicker">为什么会绕这 5 圈</div>
+    <h2>你真正的问题，不是功能太多</h2>
+    <p class="lead">我把 6 版原型和真实代码都读了一遍。真相是：<b>系统里有 60 多个配置项，但真正需要你日常管的只有 3 个</b>。剩下的要么有默认值，要么是出事才碰的护栏，要么根本不用你管。以前每一版原型都想"把所有东西摆给你看"，反而把你淹了。</p>
+    <div class="big-num">
+      <div class="n"><b>3</b><span>你每天要管的：选档位 / 写话术 / 沙盒试一句</span></div>
+      <div class="n"><b>11,675 行</b><span>AI 相关页面代码总量（9 个页面）</span></div>
+      <div class="n"><b>3 处</b><span>"说话设定"现在重复出现在 3 个地方，是乱的根源</span></div>
+    </div>
+    <p class="hint" style="margin-top:14px"><b>三处重复的具体位置：</b>AI 总控的"主规则书"、AI 规则书微调页、账号弹窗里的"客服人设 + 自定义提示词"。同一件事写三遍，改了一处另两处没改，当然乱。新首页只让你在"写话术"这一处改，另外两处收进高级入口并保持原样。</p>
+  </div>
+
+  <div class="sec card">
+    <div class="kicker">你最担心的那件事</div>
+    <h2>"我一改，功能就全没了" —— 这次怎么保证</h2>
+    <table>
+      <thead><tr><th style="width:26%">保险</th><th>做法</th></tr></thead>
+      <tbody>
+        <tr><td>老页面一行不动</td><td>这一版是"加一页 + 改菜单入口"，不是"重写页面"。原来的 /ai-global、/seat-rules、/ai-playbook 等链接全部照常能打开。</td></tr>
+        <tr><td>逐项对账表还在</td><td>第 ③ 个标签页把 A0–A8 每块功能列出来，写明"在原页面 / 在新首页 / 没动"。你要是发现哪一项写错了，当场说，我改文档不改代码。</td></tr>
+        <tr><td>上线前打回滚标记</td><td>动手前先打 tag（形如 rollback-日期-before-aiconfig），出问题一条命令退回改之前。这是你已经在用的老办法。</td></tr>
+        <tr><td>沙盒先试再上</td><td>所有话术改动先在沙盒里试，看到"闸门放行、报价来自哪、模型原话"都对，再保存。沙盒不发真消息。</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="sec card">
+    <div class="kicker">落地顺序</div>
+    <h2>分三步，每步都能单独喊停</h2>
+    <div class="step"><div class="s">1</div><div class="sb"><b>你先拍板这一页</b><p>看第 ② 个标签页，哪里不顺眼直接说。这一步不碰任何代码。</p></div></div>
+    <div class="step"><div class="s">2</div><div class="sb"><b>只做"加一页 + 接入口"</b><p>新首页做出来，菜单改成从这里进，老页面一个字段不改。做完你先用一周。</p></div></div>
+    <div class="step"><div class="s">3</div><div class="sb"><b>确认好用后，再做配置导出/导入</b><p>这是唯一真正缺的功能（本地调好的配置搬到服务器）。单独做、单独验收。</p></div></div>
+  </div>
+
+  <div class="banner warn">
+    <b>需要你回答的只有两个问题：</b>① 这个"加一层壳、老页面不动"的方向，认不认？② 第 ② 个标签页里的新首页，哪里要改？回完这两个，我再动代码。
+  </div>
+</div>
+
+<!-- ============ 页 2：新页面 ============ -->
+<div class="page" id="p2">
+  <div class="banner pro">
+    <b>这一版每个功能都配了一句人话：它是干嘛的、什么时候你会想用它。</b>你不是不想用，是不知道怎么用——所以不藏、不删，而是<b>让你看懂</b>。默认先显示你熟悉的几块；点「看全部」能展开所有功能，每块都标了"你现在熟不熟"，照着试一次就懂了。
+  </div>
+
+  <div class="viewbar">
+    <b>视图：</b>
+    <button class="btn pri" id="vLite" onclick="setView(false)">从熟悉的开始（推荐）</button>
+    <button class="btn" id="vPro" onclick="setView(true)">看全部功能（带解释）</button>
+    <span class="sp">← 先熟习左边的；想搞懂每一个，点右边</span>
+  </div>
+
+  <div class="sec card" style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
+    <div style="flex:1;min-width:300px">
+      <div><span class="lbl" style="margin:0">作用范围</span>
+        <span class="pill p-blue" id="scopeGlobal" onclick="setScope('global')">总控默认 · 全账号共用</span>
+        <span class="pill p-gray" id="scopeAccount" onclick="setScope('account')">某个账号 ▾</span>
+      </div>
+      <div class="hint" id="scopeHint" style="margin-top:8px">现在改的是<b>总控默认</b>——所有账号共用这一份。想只改某一个号，点"某个账号"。</div>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button class="btn" onclick="toast('导出配置：把 AI 配置打成一个文件下载（第 3 步才做）')">导出配置</button>
+      <button class="btn" onclick="toast('导入配置：上传文件，先预览差异再覆盖（第 3 步才做）')">导入配置</button>
+    </div>
+  </div>
+
+  <!-- 切到"某个账号"才出现：就是这个账号自己的设置（= 账号列表「AI设置」里的东西） -->
+  <div class="sec card mode-ai account-only" id="sec-account" style="display:none;border-color:var(--green)">
+    <div class="sec-hd"><span class="num" style="background:var(--green)">号</span><div>
+      <h3>这个账号自己的 AI 设置 <span class="whocares learn">就是账号列表「AI设置」那一块，搬到这里了</span></h3>
+      <div class="hint"><b>回答你的疑问：</b>账号列表里那个「AI设置」按钮，装的就是这一页的东西——AI 开关、Key/模型、人设、工作方式。<b>它和"作用范围选某个账号"是一回事</b>，只是以前藏在账号列表里，现在你在总页面切到某个号就能直接改。老地方照样保留，两边改的是同一份。</div>
+    </div><span class="when ok">只对这个号生效</span></div>
+    <div class="grid g3">
+      <div><span class="lbl">账号</span><div class="field ph">保证有票（2207900297890）▾</div></div>
+      <div><span class="lbl">AI 开关</span><div class="field">开 <span class="pill p-gray">跟随总控 / 单独设</span></div></div>
+      <div><span class="lbl">客服工作方式</span><div class="field">AI 报价 + 引导下单 ▾</div></div>
+    </div>
+    <div class="banner pro" style="font-size:12px;margin:12px 0 0">
+      <b>下面这三样（启用时间 / 人工回复后暂停 / 议价）已经在"系统级"配好了，所有账号默认跟着走。</b>这里只有<b>某个号要特别</b>才改；留空＝跟随系统。老规矩全保留。
+    </div>
+    <div class="grid g2" style="margin-top:12px">
+      <div><span class="lbl">这个号的人设 / 备注</span><div class="field ph">留空＝完全跟随总控的"怎么说话"</div></div>
+      <div><span class="lbl">启用时间范围（单独覆盖）</span><div class="field ph">留空＝跟随系统默认时段</div></div>
+    </div>
+    <div class="grid g2" style="margin-top:12px">
+      <div><span class="lbl">Key / 模型（高级）</span><div class="field ph">留空＝用总控那份（一般不用填）</div></div>
+      <div><span class="lbl">人工回复后暂停 AI（单独覆盖）</span><div class="field ph">留空＝跟随系统默认</div></div>
+    </div>
+
+    <details style="margin-top:12px">
+      <summary>议价设置（单独覆盖，一般不填）<span class="whocares learn">"溢价"就是这个</span></summary>
+      <div class="body">
+        <div class="grid g3">
+          <div><span class="lbl">最大折扣(%)</span><div class="field ph">留空＝跟随系统</div></div>
+          <div><span class="lbl">最大减价(元)</span><div class="field ph">留空＝跟随系统</div></div>
+          <div><span class="lbl">最大议价轮数</span><div class="field ph">留空＝跟随系统</div></div>
+        </div>
+      </div>
+    </details>
+
+    <details style="margin-top:10px">
+      <summary>本账号补充规则 + 客服人设 + 对话式训练 + 自定义提示词（高级，一般不碰）</summary>
+      <div class="body">
+        <div class="rule"><span class="tagx p-blue">补充规则</span>只对这个号生效的交代，如"这个号只卖内场，问看台就如实说没有" · 留空＝跟随总控</div>
+        <div class="rule"><span class="tagx p-blue">客服人设</span>点预设一键套用（简洁/亲和/强引导…），或自己写"你是谁、怎么说话" · 留空＝用默认</div>
+        <div class="rule"><span class="tagx p-green">对话式训练</span>跟 AI 聊几句，帮它把人设调顺 → 回填到上面</div>
+        <div class="rule"><span class="tagx p-gray">自定义提示词</span>JSON 格式的高级提示词，留空＝用系统默认（一般别动）</div>
+      </div>
+    </details>
+
+    <div class="banner warn" style="margin:12px 0 0;font-size:12px"><b>老地方没删：</b>账号列表 → 某个账号 →「更多」→「AI设置」照旧能用，改的还是这份数据。这里只是给你一个更顺手、看得懂的入口，把你点名的时间段、议价这些小细节都摆出来了。</div>
+  </div>
+
+  <div class="sec">
+    <div class="sec-hd"><span class="num" style="background:var(--blue)">0</span><div>
+      <h3>客户来了怎么办 <span class="whocares learn">先搞懂这个 · 它决定后面显示什么</span></h3>
+      <div class="hint">意思就是"客户发消息过来，你要它怎么办"：<b>全人工 / 只自动报价 / AI 帮忙聊 / AI 全接管</b>——<b>这就是"客服工作方式"，系统级配一次全账号共用</b>；你切到"某个账号"还能单独改。选一档，下面只显示跟这档有关的东西。原来藏在账号弹窗里，现在搬到眼前了。</div>
+    </div><span class="when ok">所有档位都有</span></div>
+    <div class="modes" id="modes"></div>
+  </div>
+
+  <div class="sec card mode-ai" id="sec-sysdefault" style="border-color:var(--blue)">
+    <div class="sec-hd"><span class="num" style="background:var(--blue)">系</span><div>
+      <h3>系统级默认（配一次，所有账号都跟着） <span class="whocares learn">你点名的几样都在这</span></h3>
+      <div class="hint"><b>这几样是全公司统一的规矩，不该每个账号各配一遍。</b>在这里配一次，所有账号默认用它；某个账号要特别，切到"某个账号"单独改，留空＝跟随这里。老地方（账号「AI设置」）照样保留。</div>
+    </div><span class="when ok">全账号继承 · 单账号可覆盖</span></div>
+
+    <p class="hint" style="margin:0 0 12px"><b>客服工作方式</b>就是上面第 0 步那 5 个档（全人工 / 只报价 / AI 帮聊 / AI 全接管）——<b>那里选一次就是系统级默认，不用在这里重复填</b>。这一块只放上面没有的几样。</p>
+    <div class="grid g2">
+      <div><span class="lbl">启用时间范围（几点到几点） <span class="whocares learn">你点名</span></span><div class="field">09:00 至 22:00 <span class="pill p-gray">重置为全天</span></div></div>
+      <div><span class="lbl">人工回复后暂停 AI <span class="whocares learn">你点名</span></span><div class="field">开 · 暂停 10 分钟 <span class="pill p-gray">免得跟客户抢话</span></div></div>
+    </div>
+    <p class="hint" style="margin:8px 0 0"><b>启用时间：</b>只在这段时间让 AI 自动回，其余时间走普通规则，不填＝全天。<b>人工回复后暂停：</b>你手动回了某个买家，AI 就歇 10 分钟别插嘴（只针对同一个人同一件商品）。</p>
+
+    <details style="margin-top:12px">
+      <summary>议价设置（最大折扣 / 减价 / 议价轮数）<span class="whocares learn">你说的"溢价"就是这个</span></summary>
+      <div class="body">
+        <div class="grid g3">
+          <div><span class="lbl">最大折扣(%)</span><div class="field">10%</div></div>
+          <div><span class="lbl">最大减价(元)</span><div class="field">¥100</div></div>
+          <div><span class="lbl">最大议价轮数</span><div class="field">3 轮</div></div>
+        </div>
+        <p class="hint" style="margin:8px 0 0"><b>它管什么：</b>客户砍价时，AI 最多能让多少、让几轮就不让了。<b>这是"上限护栏"，不是让 AI 随便降价</b>——报价还是票务算好的那个价，这里只防被砍穿。</p>
+      </div>
+    </details>
+  </div>
+
+  <div class="sec card mode-ai pro-only" id="sec-price">
+    <div class="sec-hd"><span class="num" style="background:var(--ink3)">·</span><div>
+      <h3>价格从哪来 <span class="whocares never">不用配 · 看一眼就懂</span></h3>
+      <div class="hint">钱是系统算好的，AI 改不了价。放这<b>只是让你知道：群票按加价规则、自有票按你录的卖价、代拍按价目表</b>。你不用动它。</div>
+    </div><span class="when ok">只读</span></div>
+    <div class="grid g3">
+      <div class="entry"><div class="ei" style="background:var(--green)">群</div><div><b>同行群票</b><p>群里拿货价 + 报价规则里设的加价</p></div></div>
+      <div class="entry"><div class="ei" style="background:var(--blue)">自</div><div><b>自有票</b><p>你录在自有票库存里的售价，直接报</p></div></div>
+      <div class="entry"><div class="ei" style="background:var(--violet)">拍</div><div><b>代拍</b><p>商品档案里的价目表，不查群</p></div></div>
+    </div>
+    <p class="hint" style="margin:10px 0 0">没有"去改 →"按钮了 —— 想调加价幅度去票务系统的报价规则，那里才是真正算价的地方。</p>
+  </div>
+
+  <div class="sec card mode-ai pro-only" id="sec-ai">
+    <div class="sec-hd"><span class="num" style="background:var(--ink3)">·</span><div>
+      <h3>AI 接口 / 模型 <span class="whocares never">技术上配好的 · 别动</span></h3>
+      <div class="hint">这是让 AI 能干活的技术参数（用谁的 Key、哪个模型）。<b>填一次就好，Key 留空＝不覆盖原来的。</b>除非要换模型，不然你不用碰。</div>
+    </div><span class="when ok">全账号继承</span></div>
+    <div class="grid g2">
+      <div><span class="lbl">接口 Key</span><div class="field ph">sk-••••••••••••（留空不覆盖）</div></div>
+      <div><span class="lbl">模型</span><div class="field ph">选择模型 ▾（可拉取模型列表）</div></div>
+    </div>
+    <div class="upload" style="margin-top:10px"><button class="btn" onclick="toast('测试 AI 连接：确认这个 Key/模型能调通（示意）')">测试 AI 连接</button><span>填完点一下，确认能用</span></div>
+  </div>
+
+  <div class="sec card mode-ai pro-only" id="sec-knowledge">
+    <div class="sec-hd"><span class="num" style="background:var(--ink3)">·</span><div>
+      <h3>票务总知识（所有票共用的一份） <span class="whocares seldom">发现它老说错事，才来加一条</span></h3>
+      <div class="hint">所有票都守的规矩写这里，能传 Word。<b>这句话帮你判断要不要用它：当你发现 AI 反复说错某件事（比如老把面值当售价），就来这里加一句纠正。</b>没这种情况就不用碰。</div>
+    </div><span class="when ok">全账号继承 · AI 读时优先级最高</span></div>
+    <div class="field ph" style="min-height:74px">票面数字是面值不是售价；客户问哪天就报哪天；拿货价不许直接发客户……</div>
+    <div class="upload"><button class="btn file" onclick="toast('上传 Word 总说明：解析后填进上面的框（示意）')">上传 Word 总说明</button><button class="btn" onclick="toast('+ 加一条：手动补一条总知识（示意）')">+ 加一条</button><span>传完可在这里继续手动加</span></div>
+
+    <details style="margin-top:14px;border-top:1px dashed var(--line);padding-top:12px">
+      <summary>跟它聊，改这份补充说明 <span class="whocares learn">你点名说丢了的 · 不用自己写，用嘴说就行</span></summary>
+      <div class="body">
+        <p class="hint" style="margin:0 0 10px"><b>它干嘛的：</b>你不想自己写字，就用大白话跟 AI 提要求（比如"客户问能不能便宜，让它别一口回绝，先说帮你问问"），AI 给出一份改好的规则，你点「采纳为规则」就填进上面那份补充说明，保存后<b>所有账号一起生效</b>。</p>
+        <div class="chat" id="kbchat" style="max-height:150px;overflow:auto">
+          <div class="bubble q">客户砍价别一口回绝，先说帮你问问</div>
+          <div class="bubble a">好的，我给你改了一版：客户议价时先回复"我帮你跟上游确认下最低"，不要直接说"不能便宜"。</div>
+        </div>
+        <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+          <input placeholder="用大白话说你想怎么改" style="flex:1;min-width:180px;border:1px solid var(--line);border-radius:9px;padding:8px 11px;font-size:13px">
+          <button class="btn pri" onclick="toast('发给 AI：让它给出改后的规则（示意）')">发送</button>
+          <button class="btn" onclick="toast('采纳为规则：填到上面的补充说明框（示意）')">采纳为规则</button>
+        </div>
+      </div>
+    </details>
+  </div>
+
+  <div class="sec card mode-ai" id="sec-voice">
+    <div class="sec-hd"><span class="num">2</span><div>
+      <h3>怎么说话 <span class="whocares learn">觉得它说话不对味，来这里调</span></h3>
+      <div class="hint">你要 AI 像什么样的人说话，就写这里（比如"简洁、像真人、别客套"）。点风格预设能一键套用。<b>什么时候用它：沙盒里试出它说话太啰嗦/太官方/老客套，就来这改。</b></div>
+    </div><span class="when">只在 AI 档显示</span></div>
+    <div class="grid g2">
+      <div><span class="lbl">它是谁（一句话）</span><div class="field">闲鱼上卖演出票的人，手里有票也在同行调票，说人话、1-2 句。</div></div>
+      <div><span class="lbl">每句话字数</span><div class="field">约 40 字 —— 最像真人 <span class="pill p-gray">滑块示意</span></div></div>
+    </div>
+    <div class="grid g2" style="margin-top:12px">
+      <div><span class="lbl">写指令</span><div class="field ph">先报有票，再问要几张</div></div>
+      <div><span class="lbl">说话风格</span><div class="field ph">简短、像真人（下面可一键套用）</div></div>
+    </div>
+    <div style="margin-top:14px"><span class="lbl">说话风格预设（点一下就填好）</span>
+      <span class="pill p-blue" onclick="pick(this)">简洁直接</span>
+      <span class="pill p-gray" onclick="pick(this)">亲和陪聊</span>
+      <span class="pill p-gray" onclick="pick(this)">强引导下单</span>
+      <span class="pill p-gray" onclick="pick(this)">极简报价</span>
+    </div>
+    <div class="upload"><button class="btn file" onclick="toast('上传 Word 说话规则：解析后填进写指令/风格（示意）')">上传 Word 说话规则</button><span>也可以整份传上来</span></div>
+    <details style="margin-top:12px">
+      <summary>报价动作（原"行为准则"8 条 · 可勾选 · 和上面的总知识是同一份，两处都放方便单看）</summary>
+      <div class="body">
+        <div class="rule"><span class="tagx p-green">默认开</span>报完价引导下单</div>
+        <div class="rule"><span class="tagx p-green">默认开</span>一次只问一个问题</div>
+        <div class="rule"><span class="tagx p-green">默认开</span>不用客服腔（不说"亲/您好"）</div>
+        <div class="rule"><span class="tagx p-green">默认开</span>不复述、不分点</div>
+        <div class="rule"><span class="tagx p-green">默认开</span>砍价不松口，绝不自己降价</div>
+        <div class="rule"><span class="tagx p-green">默认开</span>没把握就说"帮你确认"</div>
+        <div class="rule"><span class="tagx p-gray">默认关</span>允许带 1 个表情</div>
+        <div class="rule"><span class="tagx p-gray">默认关</span>可以叫"哥/姐"</div>
+      </div>
+    </details>
+    <details>
+      <summary>底线规则 · 5 条（锁死，谁都改不了）</summary>
+      <div class="body">
+        <div class="rule">价格只能来自本次报价 · 不许编日期/票面/区域/场次</div>
+        <div class="rule">不提成本、进价、同行价等内部信息 · 不承诺"保证有票/真票"</div>
+        <div class="rule">票面数字是面值，不是售价</div>
+      </div>
+    </details>
+  </div>
+
+  <div class="sec card mode-ai" id="sec-banned">
+    <div class="sec-hd"><span class="num">3</span><div>
+      <h3>不许说什么（红线词） <span class="whocares often">你熟悉 · 说了错话才加</span></h3>
+      <div class="hint">这些词 AI 一出口，整句就作废、改发系统原话。<b>什么时候用它：闲鱼冒出新的敏感词、或它又说了"就这一张"这类话，一行加一个词。</b></div>
+    </div><span class="when">可传 Word</span></div>
+    <div class="field ph">就这一张　保证有位置　本金　佣金　加我微信　私下转……（默认 33 个）</div>
+    <div class="upload"><button class="btn file" onclick="toast('上传 Word 禁词表：一行一个词（示意）')">上传 Word 禁词表</button><button class="btn" onclick="toast('+ 加一个词（示意）')">+ 加一个词</button><button class="btn" onclick="toast('恢复默认 33 个词（示意）')">恢复默认词表</button></div>
+  </div>
+
+  <div class="sec card mode-ai pro-only" id="sec-faq">
+    <div class="sec-hd"><span class="num" style="background:var(--ink3)">·</span><div>
+      <h3>标准问题（固定答案） <span class="whocares seldom">客户老问同一句才补</span></h3>
+      <div class="hint"><b>它管什么：</b>像"怎么取票""能退吗"这种不涉及价格的问题，客户一问就按你写的答案回，不用每次调 AI。<b>什么时候用它：你发现客户反复问同一句，就来加一条标准答案。</b></div>
+    </div><span class="when">可传 Word · 总开关 + 每条单独选</span></div>
+    <div style="margin-bottom:10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+      <span class="lbl" style="margin:0">总开关 · 这些答案默认</span>
+      <label class="switch" onclick="togTrack(this.querySelector('.track'))"><span class="track on"></span> 让 AI 润色一下</label>
+      <span class="hint" style="margin:0">关掉＝全部按原话回；下面每条还能单独改</span>
+    </div>
+    <table>
+      <thead><tr><th style="width:26%">客户问（关键词）</th><th>标准答案</th><th style="width:160px">这一条怎么回</th></tr></thead>
+      <tbody>
+        <tr><td>怎么取票</td><td>开场前平台出票，凭订单取</td><td><select><option>跟随总开关</option><option>原话回</option><option>AI 润色</option></select></td></tr>
+        <tr><td>能改期吗</td><td>以票务规则为准，我帮你确认</td><td><select><option>跟随总开关</option><option>原话回</option><option>AI 润色</option></select></td></tr>
+        <tr><td>能微信吗</td><td>就在闲鱼拍，平台交易有保障</td><td><select><option>跟随总开关</option><option selected>原话回</option><option>AI 润色</option></select></td></tr>
+      </tbody>
+    </table>
+    <div class="upload"><button class="btn file" onclick="toast('上传 Word 标准问答：一行一条（示意）')">上传 Word 标准问答</button><button class="btn" onclick="toast('+ 新增一条（示意）')">+ 新增一条</button></div>
+  </div>
+
+  <div class="sec card mode-ai" id="sec-sandbox">
+    <div class="sec-hd"><span class="num" style="background:var(--green)">4</span><div>
+      <h3>改完试一句（沙盒） <span class="whocares often">你用得最多 · 也是上手的起点</span></h3>
+      <div class="hint">在这里打一句客户的话，看它怎么回、闸门放没放行。<b>不发真消息、不写数据库，随便试。</b>你熟悉它——就把它当"认识 AI 这个系统"的入口：先在这试出问题，再去找对应的开关改。</div>
+    </div><span class="when">只在 AI 档显示</span></div>
+    <div class="grid g3" style="margin-bottom:12px">
+      <div><span class="lbl">账号</span><div class="field ph">保证有票（2207900297890）</div></div>
+      <div><span class="lbl">票务模板（可选）</span><div class="field ph">容祖儿</div></div>
+      <div><span class="lbl">商品（可选）</span><div class="field ph">容祖儿 2024 演唱会</div></div>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+      <span class="pill p-gray" onclick="fillQ('20号980多少钱')">20号980多少钱</span>
+      <span class="pill p-gray" onclick="fillQ('21号980还有吗')">21号980还有吗</span>
+      <span class="pill p-gray" onclick="fillQ('位置怎么样')">位置怎么样</span>
+    </div>
+    <div class="chat" id="chat">
+      <div class="bubble q">20号980多少钱</div>
+      <div class="bubble a">20号980内场 ¥1,400，要几张？</div>
+      <div class="meta"><span class="pass">闸门：放行</span> · 票务：yes · 报价来自：群票加价 · AI 没有改价 · <span class="pass">模型原话可展开</span></div>
+    </div>
+    <div style="display:flex;gap:8px;margin-top:10px">
+      <input id="qin" placeholder="打一句当客户，试试它怎么回" style="flex:1;border:1px solid var(--line);border-radius:9px;padding:8px 11px;font-size:13px">
+      <button class="btn pri" onclick="ask()">试一句</button>
+      <button class="btn" onclick="toast('已存为回归用例：以后改规则会自动跑，价格被改坏会拦下来')">存为回归</button>
+    </div>
+  </div>
+
+  <div class="sec card mode-ai" id="sec-risk">
+    <div class="sec-hd"><span class="num" style="background:var(--red)">险</span><div>
+      <h3>防风控（别让闲鱼封你号） <span class="whocares learn">新加的 · 全局配一次，所有账号继承</span></h3>
+      <div class="hint"><b>它管什么：</b>让机器人回消息有快有慢、有时不回、话术轮换——像真人在聊，避免闲鱼弹"安全问卷"把你限流。<b>以前要每个账号单独配一遍，容易漏；现在在这里配一次，所有账号都用这份。</b>某个号要特别（比如它容易被盯上），再切到"某个账号"单独改，留空＝跟随总控。</div>
+    </div><span class="when ok">全账号继承 · 单账号可覆盖</span></div>
+    <div class="grid g3">
+      <div><span class="lbl">回复延迟（随机）</span><div class="field">3 – 15 秒 <span class="pill p-gray">模拟真人节奏</span></div></div>
+      <div><span class="lbl">每分钟最多回</span><div class="field">20 条</div></div>
+      <div><span class="lbl">话术轮换</span><div class="field">开 <span class="pill p-gray">同一句换着说</span></div></div>
+    </div>
+    <div class="banner warn" style="margin:12px 0 0;font-size:12px">
+      <b>老地方没删：</b>账号列表里的「客服工作方式·防风控」弹窗照旧在、照旧能改。总控这份是"默认值"；哪个号在老地方单独配过，就以它自己的为准（和 AI 总控/账号微调是一个道理）。
+    </div>
+  </div>
+
+  <div class="banner warn pro-only" style="font-size:13px">
+    <b>下面是"其他功能"——大多是产品经理帮你配好的。</b>你不是用不上，是还不熟。<b>每块都写了一句话：它干嘛的、什么时候你会想用它。</b>想搞懂某个功能，展开看那句话；照着场景试一次就会了。
+  </div>
+
+  <details class="sec card pro-only" open>
+    <summary><b>高级设置</b> —— 没事别动，有默认值；点开是入口，进去还是你现在的老页面</summary>
+    <div class="body">
+      <p class="hint" style="margin:4px 0 12px">这一块只做"显示状态 + 给入口"。<b>功能一个没搬、一个没删</b>，点进去就是现在的页面，改法完全一样。</p>
+
+      <div class="banner pro" style="font-size:12px;margin:0 0 12px">
+        <b>你问的"账号列表上方那两个 AI 按钮"就在这两张卡里 —— 能点到。</b>这是你最早做 AI 时想加的功能，一直都在账号列表里（每个账号右边的「更多」菜单），怕你忘了，特意摆到这里并写了大白话。点"去账号列表"后，找到那个账号 → 点「更多」就能看到。
+      </div>
+      <div class="grid g2" style="margin-bottom:12px">
+        <div class="entry"><div class="ei" style="background:var(--violet)">AI</div><div><b>AI设置（按账号开 AI）</b><p>最早那批功能之一。给<b>某一个账号</b>开/关 AI、填接口和 Key、调人设、设工作时间。<b>你要让哪个号开口说话，就是在这里开的。</b></p></div><span class="eg">去账号列表 → 更多 → AI设置</span></div>
+        <div class="entry"><div class="ei" style="background:var(--green)">盾</div><div><b>客服工作方式·防风控</b><p>也是最早那批。决定这个号是"自动回/只报价/人工"、回复快不快、话术轮不轮换——<b>就是防止闲鱼给你发"安全问卷"风控的那套。</b>平时配好了不用动。</p></div><span class="eg">去账号列表 → 更多 → 客服工作方式·防风控</span></div>
+      </div>
+
+      <div class="grid g2">
+        <div class="entry"><div class="ei" style="background:var(--amber)">闸</div><div><b>护栏闸门</b><p>8 个闸门全开 · 报错价/乱承诺才来拨</p></div><span class="eg">去位置与话术规则 →</span></div>
+        <div class="entry"><div class="ei" style="background:var(--blue)">号</div><div><b>账号微调</b><p>留空＝完全跟随总控 · 单个号特别才动</p></div><span class="eg">去 AI 规则书 →</span></div>
+        <div class="entry"><div class="ei" style="background:var(--green)">票</div><div><b>商品档案</b><p>艺人/场次/票面/代拍价目表 · 唯一来源</p></div><span class="eg">去商品档案 →</span></div>
+        <div class="entry"><div class="ei" style="background:var(--red)">额</div><div><b>大额人工确认</b><p>默认关 · 防手滑发大单（V6 曾弄丢，补回）</p></div><span class="eg">去 AI 总控 →</span></div>
+        <div class="entry"><div class="ei" style="background:var(--violet)">政</div><div><b>政策知识库</b><p>取票/退改/实名 · 不参与价格</p></div><span class="eg">去政策知识库 →</span></div>
+        <div class="entry"><div class="ei" style="background:var(--ink3)">词</div><div><b>非 AI 那套</b><p>关键词自动回复/默认回复/过滤 · 独立菜单</p></div><span class="eg">原样保留</span></div>
+      </div>
+      <div class="banner warn" style="margin:14px 0 0;font-size:12px">
+        <b>非 AI 那套不在这里：</b>关键词自动回复、默认回复、消息过滤、黑名单 —— 都是独立菜单，原样保留，一个字没动。
+      </div>
+    </div>
+  </details>
+</div>
+
+<!-- ============ 页 3：对账 ============ -->
+<div class="page" id="p3">
+  <div class="banner good">
+    <b>这一页专门回答"东西会不会丢"。</b>下面是真实代码里盘出来的全部功能块，逐块写明新版在哪。<b>标"没丢"的，就是原页面一行没动。</b>
+  </div>
+  <div class="sec card">
+    <h2>A0–A8 全量对照</h2>
+    <table>
+      <thead><tr><th style="width:20%">原来的块</th><th style="width:12%">规模</th><th>新版去哪了</th><th style="width:12%">结论</th></tr></thead>
+      <tbody>
+        <tr><td>A0 客服配置入口（4 标签）</td><td>163 行</td><td>收进新首页的"高级入口"，原 4 标签照常能开</td><td class="yes">没丢</td></tr>
+        <tr><td>A1 AI 总控（9 块）</td><td>830 行</td><td>模型/Key→新首页明面；话术/准则/底线→第 2 步；红线词/FAQ/沙盒/大额确认→高级入口，原页不动</td><td class="yes">没丢</td></tr>
+        <tr><td>A2 位置与话术规则（8 板块 8 闸门）</td><td>983 行</td><td>高级入口显示开关状态，点进去还是原页面，8 个闸门都能拨</td><td class="yes">没丢</td></tr>
+        <tr><td>A3 话术模板（AI 关时用）</td><td>392 行</td><td>独立菜单原样保留；第 0 步"只报价不接 AI"档会指过去</td><td class="yes">没丢</td></tr>
+        <tr><td>A4 政策知识库</td><td>492 行</td><td>独立菜单原样保留</td><td class="yes">没丢</td></tr>
+        <tr><td>A5 AI 规则书微调</td><td>723 行</td><td>高级入口保留，原页一字不动</td><td class="yes">没丢</td></tr>
+        <tr><td>A6 账号弹窗（5 档 + 防风控）</td><td>5529 行中约 1500 行</td><td>第 0 步能选档；弹窗原样保留（含防风控参数）</td><td class="yes">没丢</td></tr>
+        <tr><td>A7 商品档案</td><td>1181 行</td><td>完全不动，新首页不再重复填它的字段</td><td class="yes">没丢</td></tr>
+        <tr><td>A8 非 AI 那套（关键词/默认回复/过滤）</td><td>1382 行等</td><td>完全不碰</td><td class="yes">没丢</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="sec card">
+    <h2>之前被浓缩掉、这次明确留着的 19 项</h2>
+    <p class="hint">这是你点名过的东西，逐项归位：</p>
+    <table>
+      <thead><tr><th>你点名的</th><th>真实位置</th><th>新版</th></tr></thead>
+      <tbody>
+        <tr><td>报完价引导下单 / 一次只答一问 / 不用客服腔</td><td>AI 总控 · 行为准则</td><td class="yes">第 2 步展开可见</td></tr>
+        <tr><td>跟它聊，改补充说明</td><td>AI 总控</td><td class="yes">第 2 块"票务总知识"里展开了，能聊能采纳 · 原页也在</td></tr>
+        <tr><td>同行/自有/代拍报价口径</td><td>位置与话术规则</td><td class="yes">第 1 步只读展示来源 + 高级入口可拨</td></tr>
+        <tr><td>话术开头轮换</td><td>位置与话术规则</td><td class="yes">原页保留</td></tr>
+        <tr><td>底线规则 5 条锁死</td><td>AI 规则书</td><td class="yes">第 2 步展开可读</td></tr>
+        <tr><td>位置总开关 / 能说几排几号座</td><td>位置与话术规则</td><td class="yes">高级入口显示状态，原页可拨</td></tr>
+        <tr><td>票面拆解（逐档报价）</td><td>位置与话术规则</td><td class="yes">原页保留</td></tr>
+        <tr><td>价格闸门 / 红线闸门</td><td>位置与话术规则</td><td class="yes">沙盒里能看到放行/拦下，原页可拨</td></tr>
+        <tr><td>有票/没票怎么回</td><td>话术模板</td><td class="yes">独立菜单保留</td></tr>
+        <tr><td>账号规则书微调</td><td>AI 规则书</td><td class="yes">高级入口保留</td></tr>
+        <tr><td>沙盒"存为回归"</td><td>AI 总控</td><td class="yes">第 3 步保留按钮</td></tr>
+        <tr><td>大额人工确认</td><td>AI 总控</td><td class="yes">高级入口进原页</td></tr>
+        <tr><td>防风控参数（随机延迟/频率/轮换）</td><td>账号弹窗</td><td class="yes">账号弹窗原样保留</td></tr>
+        <tr><td><b>账号「更多」→ AI设置</b>（开关 AI / Key / 模型 / 人设 / 跟它聊训练）</td><td>账号列表 · AI设置弹窗</td><td class="yes">原样保留 · 新页"作用范围→某个账号"能直接改同一份 · 高级入口也有卡</td></tr>
+        <tr><td><b>账号「更多」→ 客服工作方式·防风控</b></td><td>账号列表 · 回复策略弹窗</td><td class="yes">原样保留 · 新页新增"防风控"块可全局配一次全账号继承 · 单账号可覆盖</td></tr>
+        <tr><td>AI 工作时间 / 账号备注</td><td>账号页</td><td class="yes">账号页原样保留</td></tr>
+        <tr><td>非 AI 关键词自动回复</td><td>自动回复菜单</td><td class="yes">完全不碰</td></tr>
+        <tr><td>总控管模型 / Key</td><td>AI 总控</td><td class="yes">新首页作用范围栏下方明面可见</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="sec card" style="border-color:var(--green)">
+    <h2>🔍 小细节补漏核对（共 10 样 · 点名 4 样 + 补充 1 样 + 我扫出 5 样）</h2>
+    <p class="hint">你怕藏在小角落的功能被弄丢，我把账号「AI设置」弹窗和客服设置两个页面整个扫了一遍。<b>这 9 样这次全部摆进了新页面</b>，逐个对：</p>
+    <table>
+      <thead><tr><th style="width:34%">小细节</th><th style="width:22%">原来藏在哪</th><th>新版在哪 / 有没有丢</th></tr></thead>
+      <tbody>
+        <tr><td><b>① 启用时间范围</b>（几点到几点、跨天、重置全天）<span class="whocares learn">你点名</span></td><td>账号「AI设置」</td><td class="yes"><b>系统级默认块</b>配一次全账号继承 · 单账号可覆盖 · 原来没删</td></tr>
+        <tr><td><b>② 议价设置</b>（最大折扣% / 减价元 / 议价轮数）<span class="whocares learn">你说的"溢价"</span></td><td>账号「AI设置」</td><td class="yes"><b>系统级默认块</b>配一次全账号继承 · 单账号可覆盖 · 原来没删</td></tr>
+        <tr><td><b>③ 跟它聊，改补充说明 + 采纳为规则</b><span class="whocares learn">你点名</span></td><td>客服设置（AI 总控）</td><td class="yes">"票务总知识"块里展开 · 原来也没删</td></tr>
+        <tr><td>④ 人工回复后暂停 AI（暂停时长）<span class="whocares learn">你点名要系统级</span></td><td>账号「AI设置」</td><td class="yes"><b>系统级默认块</b>配一次全账号继承 · 单账号可覆盖</td></tr>
+        <tr><td><b>⑩ 客服工作方式（默认档位）</b><span class="whocares learn">你补充要系统级</span></td><td>账号「AI设置」/ 账号弹窗</td><td class="yes"><b>第 0 步 5 个档就是它</b>，系统级选一次全账号共用 · 单账号可改（不在系统块里重复放）</td></tr>
+        <tr><td>⑤ 本账号补充规则</td><td>账号「AI设置」</td><td class="yes">账号专属块高级折叠里 · 没删</td></tr>
+        <tr><td>⑥ 客服人设 + 预设 + 对话式训练</td><td>账号「AI设置」</td><td class="yes">账号专属块高级折叠里 · 没删</td></tr>
+        <tr><td>⑦ 自定义提示词（JSON，高级）</td><td>账号「AI设置」</td><td class="yes">账号专属块高级折叠里 · 没删</td></tr>
+        <tr><td>⑧ 测试 AI 连接按钮</td><td>账号「AI设置」高级</td><td class="yes">"AI 接口/模型"块加了按钮 · 没删</td></tr>
+        <tr><td>⑨ 客服人设预设（一键套用）</td><td>账号「AI设置」</td><td class="yes">账号专属块高级折叠里 · 没删</td></tr>
+      </tbody>
+    </table>
+    <p class="hint" style="margin-top:10px"><b>我要坦白：</b>前几版我确实只搬了"大块"，这些藏在弹窗深处的小细节漏了。这次是照着真实代码一个字段一个字段扫出来的。要是你又想起哪样没在表上，直接说，我接着补。</p>
+  </div>
+</div>
+
+<!-- ============ 页 4：说明书 ============ -->
+<div class="page" id="p4">
+  <div class="banner good">
+    <b>以后配 AI 就三步：选档 → 写话术（AI 开时）→ 试一句。</b>价格、位置、场次都是系统兜底，你不用也不应该去配。
+  </div>
+  <div class="sec card">
+    <h2>三个真实场景，照着做</h2>
+    <div class="faq"><div class="q">客户问"20号980多少钱"</div><div class="a">不用教 AI。去商品档案加"演出场次"，或者确认票务群里有这个价。AI 会按系统算好的价回（比如 ¥1,400）。</div></div>
+    <div class="faq"><div class="q">客户问"21号980还有吗"，但那天没有</div><div class="a">票务系统返回"没有"，AI 如实说没有。<b>绝不会</b>拿 20 号的价格糊弄——这是硬闸门。</div></div>
+    <div class="faq"><div class="q">AI 说了句不该说的，整句被换成系统原话</div><div class="a">看沙盒里"闸门：拦下"和原因。想放行就调红线词或话术，<b>别去改价格</b>。</div></div>
+    <div class="faq"><div class="q">本地调好的配置，部署到服务器就没了</div><div class="a">那是两个数据库。第 3 步做"导出/导入"后：本地下载配置文件，服务器一键上传，先预览差异再覆盖。API Key 默认不导入。</div></div>
+  </div>
+  <div class="sec card">
+    <h2>哪些地方你根本不用管</h2>
+    <table>
+      <thead><tr><th>页面里的东西</th><th>为什么不用管</th></tr></thead>
+      <tbody>
+        <tr><td>价格从哪来（第 1 步）</td><td>系统算好的，只读，AI 没改价权</td></tr>
+        <tr><td>位置与话术规则 8 个板块</td><td>业务硬约束，改错会丢单；除非明确要改</td></tr>
+        <tr><td>大额回复人工确认</td><td>默认关；开了是防手滑发大单</td></tr>
+        <tr><td>账号微调</td><td>默认所有号一样；只有某个号特别才动</td></tr>
+        <tr><td>沙盒"存为回归"</td><td>试出满意的话存一下，以后改规则不会把价格改坏</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="banner warn">
+    <b>改坏了怎么救：</b>动手前先打回滚标记（rollback-日期-before-xxx），出问题一条命令退回。"同步到所有账号"会清空所有微调，不可撤销，点之前想清楚。
+  </div>
+</div>
+
+</main>
+
+<div class="bar"><div class="in">
+  <span class="notice" id="notice">这是设计稿，按钮示意用，点了不会真存数据 / 发消息。</span>
+  <button class="btn pri" style="margin-left:auto" onclick="tab('p2',document.querySelectorAll('.tabs button')[1])">看新页面</button>
+</div></div>
+
+<script>
+const MODES=[
+  {t:'全人工',d:'什么都不自动发，你自己聊',f:'无话术',ai:false},
+  {t:'只报价，不接 AI',d:'客户问价自动回，别的消息不回',f:'固定话术模板',ai:false},
+  {t:'AI 只报价',d:'AI 说人话报准价，不推销',f:'AI 话术',ai:true},
+  {t:'AI 报价 + 引导下单',d:'报完价顺一句"要几张/直接拍"',f:'AI 话术',ai:true,rec:true},
+  {t:'AI 全程接管',d:'取票、真假、闲聊都由 AI 答',f:'AI 话术 + 常见问题',ai:true}
+];
+let mode=3;
+let scope='global';
+function renderModes(){
+  document.getElementById('modes').innerHTML=MODES.map((m,i)=>
+    '<div class="mode '+(i===mode?'on':'')+'" onclick="setMode('+i+')">'+
+    (m.rec?'<span class="rec">推荐</span>':'')+
+    '<div class="mt"><i></i>'+m.t+'</div><div class="md">'+m.d+'</div><div class="mf">'+m.f+'</div></div>').join('');
+  document.querySelectorAll('.mode-ai').forEach(e=>e.style.display=MODES[mode].ai?'':'none');
+  // 账号专属块：只有"选了某个账号 + 当前档位用 AI"时才显示
+  const box=document.getElementById('sec-account');
+  if(box && (scope!=='account' || !MODES[mode].ai)) box.style.display='none';
+}
+function setMode(i){mode=i;renderModes();toast('已选：'+MODES[i].t+' —— 下面只显示跟这一档有关的东西');}
+function tab(id,btn){
+  document.querySelectorAll('.page').forEach(p=>p.classList.remove('on'));
+  document.querySelectorAll('.tabs button').forEach(b=>b.classList.remove('on'));
+  document.getElementById(id).classList.add('on'); btn.classList.add('on');
+  window.scrollTo(0,0);
+}
+function pick(el){
+  el.parentNode.querySelectorAll('.pill').forEach(p=>{p.className='pill p-gray'});
+  el.className='pill p-blue'; toast('已套用风格：'+el.textContent);
+}
+function fillQ(q){document.getElementById('qin').value=q;}
+function ask(){
+  const q=document.getElementById('qin').value.trim();
+  if(!q){toast('先打一句客户的话');return;}
+  const chat=document.getElementById('chat');
+  chat.insertAdjacentHTML('beforeend','<div class="bubble q">'+q+'</div>');
+  let a='21 号那场 980 没有票，20 号还有——要 20 号的吗？';
+  if(q.includes('20')) a='20号980内场 ¥1,400，要几张？';
+  if(q.includes('位置')) a='这一档是区域票，位置随机，以实际出票为准，不方便指定排号。';
+  chat.insertAdjacentHTML('beforeend','<div class="bubble a">'+a+'</div>'+
+    '<div class="meta"><span class="pass">闸门：放行</span> · 票务：yes · 报价来自：群票加价 · AI 没有改价</div>');
+  chat.scrollTop=chat.scrollHeight;
+  document.getElementById('qin').value='';
+}
+function toast(msg){document.getElementById('notice').textContent=msg;}
+function togTrack(el){el.classList.toggle('on');toast(el.classList.contains('on')?'标准答案默认让 AI 润色':'标准答案默认按原话回');}
+function setScope(s){
+  scope=s;
+  const g=document.getElementById('scopeGlobal'),a=document.getElementById('scopeAccount'),hint=document.getElementById('scopeHint');
+  if(s==='global'){
+    g.className='pill p-blue';a.className='pill p-gray';
+    hint.innerHTML='现在改的是<b>总控默认</b>——所有账号共用这一份。想只改某一个号，点"某个账号"。';
+    toast('作用范围：总控默认 · 全账号共用');
+  }else{
+    g.className='pill p-gray';a.className='pill p-blue';
+    hint.innerHTML='现在只改<b>保证有票</b>这个号：留空的项＝跟随总控；填了的＝这个号单独用。<b>这里就是账号列表「AI设置」那块。</b>';
+    toast('作用范围：保证有票（2207900297890）—— 只改这个号');
+  }
+  renderModes();
+}
+function setView(pro){
+  document.body.classList.toggle('pro-mode',pro);
+  document.getElementById('vLite').className=pro?'btn':'btn pri';
+  document.getElementById('vPro').className=pro?'btn pri':'btn';
+  toast(pro?'已展开全部功能——每块都配了一句人话解释，照着试一次就懂':'已收起：只看你熟悉的几块，先把手感练熟');
+}
+renderModes();
+</script>
+</body>
+</html>

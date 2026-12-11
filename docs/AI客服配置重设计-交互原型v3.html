@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI 客服配置 · 原型 v3</title>
+<style>
+  :root{
+    --ink:#16202e; --ink2:#48586d; --ink3:#8a97a8; --line:#e2e8f0;
+    --bg:#f5f7fa; --card:#fff;
+    --blue:#2f6fed; --blue-bg:#eef4ff;
+    --green:#12996b; --green-bg:#e9f8f1;
+    --amber:#b9770a; --amber-bg:#fff6e5;
+    --red:#c8372d; --red-bg:#fdeeec;
+    --violet:#7a4fe0; --violet-bg:#f3eefe;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    font-size:15px;line-height:1.6}
+  header{position:sticky;top:0;z-index:30;background:rgba(255,255,255,.96);border-bottom:1px solid var(--line)}
+  .hd{max-width:1180px;margin:0 auto;padding:11px 22px;display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+  .hd h1{font-size:16px;margin:0;font-weight:700}
+  .tabs{display:flex;gap:3px;margin-left:auto;flex-wrap:wrap}
+  .tabs button{font-size:13px;padding:6px 14px;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--ink2);cursor:pointer}
+  .tabs button.on{background:var(--blue-bg);color:var(--blue);border-color:#cfe0ff;font-weight:600}
+  main{max-width:1180px;margin:0 auto;padding:22px 22px 96px}
+  .page{display:none}.page.on{display:block}
+  h2{font-size:18px;margin:0 0 14px;font-weight:700}
+  h3{font-size:15px;margin:0;font-weight:700}
+
+  /* 模式卡 */
+  .modes{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:9px;margin-bottom:22px}
+  @media(max-width:1000px){.modes{grid-template-columns:repeat(3,minmax(0,1fr))}}
+  @media(max-width:680px){.modes{grid-template-columns:1fr}}
+  .mode{border:1.5px solid var(--line);border-radius:12px;background:#fff;padding:12px;cursor:pointer;min-height:88px;transition:.15s}
+  .mode:hover{border-color:#b9cdf5}
+  .mode.on{border-color:var(--blue);background:var(--blue-bg);box-shadow:0 2px 10px rgba(47,111,237,.12)}
+  .mode .mt{font-size:14px;font-weight:700;display:flex;align-items:center;gap:7px}
+  .mode .mt i{width:9px;height:9px;border-radius:50%;background:var(--ink3);flex:0 0 9px}
+  .mode.on .mt i{background:var(--blue)}
+  .mode .md{font-size:12px;color:var(--ink2);margin-top:6px;line-height:1.55}
+
+  /* 区块：左边色条即语义，无需说明文字 */
+  .blk{border:1px solid var(--line);border-left:4px solid var(--blue);border-radius:11px;background:#fff;padding:14px 17px;margin-bottom:14px}
+  .blk.ro{border-left-color:var(--ink3);background:repeating-linear-gradient(45deg,#fafbfd,#fafbfd 10px,#f5f7fa 10px,#f5f7fa 20px)}
+  .blk.v{border-left-color:var(--violet)}
+  .blk.g{border-left-color:var(--green)}
+  .blk.r{border-left-color:var(--red)}
+  .blk.a{border-left-color:var(--amber)}
+  .blk-hd{display:flex;align-items:center;gap:10px;margin-bottom:11px}
+  .blk-hd .tag{font-size:11px;color:var(--ink3);border:1px solid var(--line);border-radius:6px;padding:1px 7px;font-family:ui-monospace,Consolas,monospace}
+  .blk-hd .ro-tag{margin-left:auto;font-size:11px;color:var(--ink3);border:1px solid var(--line);border-radius:6px;padding:1px 8px}
+
+  .grid{display:grid;gap:12px}.g2{grid-template-columns:repeat(2,minmax(0,1fr))}.g3{grid-template-columns:repeat(3,minmax(0,1fr))}
+  @media(max-width:960px){.g2,.g3{grid-template-columns:1fr}}
+  .fld{border:1px solid var(--line);border-radius:8px;padding:8px 11px;background:#fcfdff;font-size:13px;color:var(--ink2);min-height:38px}
+  .fld.ph{color:var(--ink3)}
+  .fld.lock{background:#f4f6f9;color:var(--ink2);cursor:default}
+  label{font-size:12px;color:var(--ink2);font-weight:600;display:block;margin-bottom:4px}
+  .pill{display:inline-block;font-size:12px;padding:3px 11px;border-radius:999px;margin:0 5px 5px 0;border:1px solid var(--line);background:#fff;cursor:pointer}
+  .pill.on{font-weight:600}
+  .pill.red{background:var(--red-bg);border-color:#f3c9c4;color:#a32e24}
+  .pill.add{border-style:dashed;color:var(--ink3)}
+  .btn{border:1px solid var(--line);background:#fff;border-radius:8px;padding:7px 14px;font-size:13px;cursor:pointer;color:var(--ink2)}
+  .btn.pri{background:var(--blue);color:#fff;border-color:var(--blue);font-weight:600}
+  .btn.ghost{border-color:#cfe0ff;color:var(--blue);background:var(--blue-bg)}
+
+  /* 价格来源：三个锁定卡，箭头表达流向 */
+  .flows{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+  @media(max-width:860px){.flows{grid-template-columns:1fr}}
+  .flow{border:1px dashed var(--line);border-radius:9px;padding:10px 12px;background:#fff}
+  .flow b{font-size:13px;display:flex;align-items:center;gap:7px}
+  .flow b i{width:7px;height:7px;border-radius:50%;background:var(--ink3)}
+  .flow .v{font-size:13px;color:var(--ink);margin-top:6px;font-weight:600}
+  .flow .k{font-size:11px;color:var(--ink3);font-family:ui-monospace,Consolas,monospace}
+
+  /* 表 */
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{font-size:12px;color:var(--ink3);font-weight:600;background:#fafbfd}
+  tr:last-child td{border-bottom:none}
+  code{font-family:ui-monospace,Consolas,monospace;background:#f2f5f9;border-radius:4px;padding:1px 5px;font-size:12px;color:#b23c2e}
+
+  /* 试聊 */
+  .chat{border:1px solid var(--line);border-radius:9px;background:#fafbfd;padding:11px;max-height:210px;overflow:auto}
+  .bub{max-width:78%;border-radius:9px;padding:7px 11px;font-size:13px;margin-bottom:8px}
+  .bub.q{background:var(--blue);color:#fff;margin-left:auto}
+  .bub.a{background:#fff;border:1px solid var(--line)}
+  .gate{font-size:12px;color:var(--green);font-weight:600;margin-top:8px}
+
+  details{border:1px solid var(--line);border-radius:9px;background:#fff;padding:10px 14px}
+  summary{cursor:pointer;font-size:13px;font-weight:600;color:var(--ink2)}
+  details .body{padding-top:10px;font-size:13px;color:var(--ink2)}
+
+  .bar{position:sticky;bottom:0;z-index:20;background:rgba(255,255,255,.97);border-top:1px solid var(--line);padding:10px 0}
+  .bar .in{max-width:1180px;margin:0 auto;padding:0 22px;display:flex;gap:10px;align-items:center}
+  .sc{font-size:12px;color:var(--ink3);font-family:ui-monospace,Consolas,monospace}
+</style>
+</head>
+<body>
+<header><div class="hd">
+  <h1>AI 客服配置</h1>
+  <div class="tabs">
+    <button class="on" onclick="tab('p1',this)">配置</button>
+    <button onclick="tab('p2',this)">设计决策</button>
+    <button onclick="tab('p3',this)">使用说明</button>
+  </div>
+</div></header>
+
+<main>
+<!-- ============ 配置 ============ -->
+<div class="page on" id="p1">
+
+  <div class="modes" id="modes"></div>
+
+  <!-- 价格：只读 -->
+  <div class="blk ro">
+    <div class="blk-hd"><h3>价格</h3><span class="tag">price</span><span class="ro-tag">系统计算 · 不可编辑</span></div>
+    <div class="flows">
+      <div class="flow"><b><i></i>代拍 · 商品档案</b><div class="v">跨年看台 ¥400 · 内场 ¥600</div><div class="k">price_table.session</div></div>
+      <div class="flow"><b><i></i>自有票 · 库存</b><div class="v">内场 ¥1,400</div><div class="k">ownedTickets.salePrice</div></div>
+      <div class="flow"><b><i></i>同行群 · 票务</b><div class="v">群 ¥1,200 → 报价 ¥1,400</div><div class="k">/api/ask</div></div>
+    </div>
+  </div>
+
+  <!-- 第1层知识：全局 -->
+  <div class="blk v">
+    <div class="blk-hd"><h3>票务总知识 · 所有票共用</h3><span class="tag">ai.global_rules</span></div>
+    <div class="fld ph" style="min-height:74px">内场/看台的含义；票面数字是面值不是售价；同行票位置随机只报区域；客户问哪天就报哪天，对不上就说没有……</div>
+    <div style="margin-top:9px;display:flex;gap:9px;align-items:center;flex-wrap:wrap">
+      <button class="btn">上传 Word 总说明</button>
+      <span class="sc">→ prompt 第 1 段</span>
+    </div>
+  </div>
+
+  <!-- 每票细则：商品档案是唯一录入处，本页只保留入口 -->
+  <div class="blk ro">
+    <div class="blk-hd"><h3>每张票的细则</h3><span class="tag">item_profile</span><span class="ro-tag">在商品档案维护</span></div>
+    <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+      <button class="btn ghost">去商品档案 →</button>
+      <span class="sc">票面资料库 · 演出场次 · 艺人 · 场馆 · 座位说明 · 补充</span>
+    </div>
+  </div>
+
+  <!-- 怎么说 -->
+  <div class="blk" data-mode="ai_quote ai_guide ai_full">
+    <div class="blk-hd"><h3>怎么说</h3><span class="tag">ai_playbook</span><span class="sc">→ prompt 第 2 段</span></div>
+    <div class="grid g2">
+      <div><label>它是谁</label><div class="fld ph">闲鱼上卖演出票的人，说人话、1-2 句</div></div>
+      <div><label>风格</label><div>
+        <span class="pill on" style="background:var(--blue-bg);border-color:#cfe0ff;color:var(--blue)">简洁直接</span>
+        <span class="pill">亲和陪聊</span><span class="pill">强引导下单</span><span class="pill">极简报价</span>
+      </div></div>
+    </div>
+    <div style="margin-top:11px"><label>每句字数　40</label><div class="fld"><span style="color:var(--blue)">●────────</span></div></div>
+  </div>
+
+  <!-- 禁词 -->
+  <div class="blk r" data-mode="ai_quote ai_guide ai_full">
+    <div class="blk-hd"><h3>禁词</h3><span class="tag">ai.global_banned_words</span><span class="sc">→ 命中即回退系统原话</span></div>
+    <div>
+      <span class="pill red">成本</span><span class="pill red">进价</span><span class="pill red">票源</span>
+      <span class="pill red">微信</span><span class="pill red">身份证</span><span class="pill red">保证有票</span>
+      <span class="pill add">+ 加一个词</span>
+    </div>
+  </div>
+
+  <!-- 标准答案 -->
+  <div class="blk a">
+    <div class="blk-hd"><h3>标准答案</h3><span class="tag">faq + policy_kb</span><span class="sc">→ 命中不调 AI</span></div>
+    <table><thead><tr><th style="width:26%">客户提到</th><th>就这么回</th></tr></thead><tbody>
+      <tr><td>取票, 电子票</td><td>电子票，拍下后我帮你确认。</td></tr>
+      <tr><td>真假, 靠谱吗</td><td>正规渠道，我帮你确认下。</td></tr>
+      <tr><td>退票, 改期</td><td>票务产品一般不支持退改，以出票规则为准。</td></tr>
+      <tr><td>微信, 私下</td><td>就在闲鱼拍，平台交易有保障。</td></tr>
+    </tbody></table>
+    <div style="margin-top:9px"><button class="btn">+ 新增一条</button></div>
+  </div>
+
+  <!-- 试聊 -->
+  <div class="blk">
+    <div class="blk-hd"><h3>试聊</h3><span class="tag">preview</span><span class="sc">→ 不发给真人</span></div>
+    <div class="grid g3" style="margin-bottom:10px">
+      <div><label>账号</label><div class="fld">保证有票（2207900297890）</div></div>
+      <div><label>商品</label><div class="fld">自动识别</div></div>
+      <div><label>问一句</label><div class="fld ph">跨年场内场多少钱？</div></div>
+    </div>
+    <div class="chat">
+      <div class="bub q">跨年场内场多少钱？</div>
+      <div class="bub a" id="demoReply">跨年场内场 ¥600，要几张？</div>
+    </div>
+    <div class="gate" id="demoGate">闸门：放行 · 价格来自商品档案 · 没有改价</div>
+  </div>
+
+  <details><summary>高级：接口 Key · 模型 · 大额确认 · 位置承诺规则</summary><div class="body">
+    <p>服务商 / 地址 / 模型 / Key 只在总控填一次。位置承诺、大额确认、技术闸门在此配置。</p>
+  </div></details>
+</div>
+
+<!-- ============ 设计决策 ============ -->
+<div class="page" id="p2">
+  <h2>设计决策</h2>
+  <table>
+    <thead><tr><th style="width:30%">决定</th><th>UX · 用户</th><th>DX · 开发者</th><th>AX · 智能体</th></tr></thead>
+    <tbody>
+      <tr><td>配置顺序 = AI 读取顺序</td><td>从上往下配一遍，不用来回跳页</td><td>区块一一对应 compose_system_prompt 的 parts</td><td>输入结构无歧义，不漏读不串档</td></tr>
+      <tr><td>一处录入、多处使用（商品档案为唯一来源）</td><td>艺人/场次/票面只录一次，不在 AI 页重填</td><td>AI 读 item_profile 单一数据源</td><td>模型的商品事实唯一、不打架</td></tr>
+      <tr><td>不可改的用锁定视觉，不写解释</td><td>一眼分清哪些能改</td><td>只读态对应后端不收该字段</td><td>价格不进 prompt，AI 无从编价</td></tr>
+      <tr><td>档位靠显隐，不贴"仅此档"标签</td><td>看到的都是当前档相关</td><td>data-mode 映射 reply_mode + ai_chat_mode</td><td>不会把别档规则喂给模型</td></tr>
+      <tr><td>两层知识用层级色条区分</td><td>看懂"通用"与"每张票"的区别</td><td>对应 global_rules 与 item_profile 两张存储</td><td>来源清晰，该通用的不写进单票</td></tr>
+      <tr><td>删掉全部 banner / hint / 标签</td><td>扫一眼就懂，信息密度降下来</td><td>文案与逻辑分离，改文案不动代码</td><td>无冗余文本混入任何 prompt</td></tr>
+      <tr><td>原功能全部保留，只重排</td><td>东西没少，位置更顺</td><td>字段与接口不变，无需数据迁移</td><td>既有闸门与回归基准不受影响</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<!-- ============ 使用说明 ============ -->
+<div class="page" id="p3">
+  <h2>使用说明</h2>
+  <div class="blk">
+    <div class="blk-hd"><h3>全人工 / 只报价</h3></div>
+    <p>选对应档位。只报价档写三句话：有票 / 没票 / 没听清，价格写 <code>{价格}</code>，系统自动填。</p>
+  </div>
+  <div class="blk">
+    <div class="blk-hd"><h3>AI 档</h3></div>
+    <p>三处：票务总知识（通用常识）、怎么说（身份 + 风格）、禁词。每张票的细节在商品档案里填。</p>
+  </div>
+  <div class="blk">
+    <div class="blk-hd"><h3>改完</h3></div>
+    <p>在试聊里打一句话，看最终发什么。满意就保存；出问题用回滚标记退回改之前。</p>
+  </div>
+  <div class="blk ro">
+    <div class="blk-hd"><h3>不用管</h3></div>
+    <p>价格、位置承诺、红线闸门、场次识别由系统兜底。不需要也不应该手动配。</p>
+  </div>
+</div>
+</main>
+
+<div class="bar"><div class="in">
+  <button class="btn pri" onclick="alert('原型演示：真实页面里保存全局配置')">保存配置</button>
+  <span class="sc">静态原型 · 不连数据库</span>
+</div></div>
+
+<script>
+const MODES=[
+  {key:'human',name:'全人工',desc:'什么都不自动做，你自己聊。'},
+  {key:'template_only',name:'只报价',desc:'固定话术自动填价格，其他消息不回。'},
+  {key:'ai_quote',name:'AI 只报价',desc:'AI 用自然的话报准价，不推销不闲聊。'},
+  {key:'ai_guide',name:'AI 报价+引导',desc:'报完价顺势问要几张、引导拍下。'},
+  {key:'ai_full',name:'AI 全程接管',desc:'取票、真假、闲聊都由 AI 接，价格仍由系统给。'}
+];
+const demo={
+  human:'（不自动回复）',
+  template_only:'有的，内场 980 到手 ¥1,400，要几张？',
+  ai_quote:'有票，跨年场内场 ¥600，要几张？',
+  ai_guide:'跨年场内场 ¥600 有票，要几张？定了直接拍就行。',
+  ai_full:'跨年场内场 ¥600 有票～要几张？拍下我给你锁票。'
+};
+let cur='ai_guide';
+function renderModes(){
+  document.getElementById('modes').innerHTML=MODES.map(m=>
+    `<div class="mode ${m.key===cur?'on':''}" onclick="pick('${m.key}')">
+      <div class="mt"><i></i>${m.name}</div><div class="md">${m.desc}</div>
+    </div>`).join('');
+}
+function pick(key){
+  cur=key;renderModes();
+  document.querySelectorAll('[data-mode]').forEach(el=>{
+    el.style.display=el.dataset.mode.split(' ').includes(key)?'':'none';
+  });
+  document.getElementById('demoReply').textContent=demo[key];
+  document.getElementById('demoGate').textContent=
+    key==='human'?'当前档位不自动回复':
+    key==='template_only'?'闸门：模板直发 · 价格由系统填入 · 不调 AI':
+    '闸门：放行 · 价格来自商品档案 · 没有改价';
+}
+function tab(id,btn){
+  document.querySelectorAll('.page').forEach(p=>p.classList.toggle('on',p.id===id));
+  document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('on',b===btn));
+  window.scrollTo({top:0,behavior:'smooth'});
+}
+renderModes();pick('ai_guide');
+</script>
+</body>
+</html>
